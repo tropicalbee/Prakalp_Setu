@@ -1,0 +1,11 @@
+
+# Environments
+.venv/
+__pycache__/
+
+# Secrets & Keys
+.env
+prakalp-setu-firebase-adminsdk-fbsvc-ce8a4eaf5b.json
+
+# Databases
+scheme_db/
