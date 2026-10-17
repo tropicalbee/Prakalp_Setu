@@ -373,9 +373,3 @@ The first implementation checkpoint is `RAG-001`:
 5. add fixture-based tests that fail on blank required sections and conflicting
    duplicate IDs;
 6. run a non-destructive validation report before building a replacement index.
-
-Suggested commit message after the user reviews and stages the verified changes:
-
-```text
-fix(rag): validate and correctly index scheme records
-```

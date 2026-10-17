@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -19,6 +20,7 @@ from langchain_core.tools.retriever import create_retriever_tool
 from langchain_groq import ChatGroq
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import MemorySaver
+from scheme_ingestion import load_runtime_index_config
 
 import requests
 
@@ -75,8 +77,27 @@ def save_chat_to_firebase(thread_id, user_message, ai_message):
         print(f"Failed to save to Firebase: {e}")
 
 # 4. Connect the Vector Database
-embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-vectorstore = Chroma(persist_directory="./scheme_db", embedding_function=embeddings)
+project_root = Path(__file__).resolve().parent
+legacy_index_path = project_root / "scheme_db"
+configured_index_path = Path(os.getenv("SCHEME_DB_PATH", str(legacy_index_path)))
+if not configured_index_path.is_absolute():
+    configured_index_path = project_root / configured_index_path
+index_config = load_runtime_index_config(
+    configured_index_path,
+    legacy_index_path=legacy_index_path,
+)
+embeddings = HuggingFaceEmbeddings(model_name=index_config.embedding_model)
+vectorstore = Chroma(
+    collection_name=index_config.collection_name,
+    persist_directory=str(index_config.index_path),
+    embedding_function=embeddings,
+    create_collection_if_not_exists=False,
+)
+if (
+    index_config.expected_document_count is not None
+    and vectorstore._collection.count() != index_config.expected_document_count
+):
+    raise RuntimeError("scheme index document count does not match its manifest")
 retriever = vectorstore.as_retriever(search_kwargs={"k": 3})
 
 
@@ -84,7 +105,11 @@ retriever = vectorstore.as_retriever(search_kwargs={"k": 3})
 retriever_tool = create_retriever_tool(
     retriever,
     name="scheme_database",
-    description="Searches the official government database. Input must be a single, simple search query string (e.g., 'PM Kisan' or 'student scholarship')."
+    description=(
+        "Searches the current scheme reference dataset. Treat results as unverified "
+        "and never present them as an official eligibility decision. Input must be "
+        "one simple query string, such as 'PM Kisan' or 'student scholarship'."
+    ),
 )
 tools = [retriever_tool]
 # Initialize the LLM (Note: You may need to drop 'meta-llama/' if Groq throws an error again)
