@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from scheme_ingestion import (
+    CANONICAL_DATASET_FILENAME,
     CHROMA_DATABASE_FILENAME,
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
@@ -20,6 +21,7 @@ from scheme_ingestion import (
     PreparedIndex,
     manifests_match,
     prepare_index,
+    sha256_file,
 )
 
 
@@ -69,17 +71,28 @@ def existing_index_is_reusable(prepared: PreparedIndex) -> bool:
 
     manifest_path = target / INDEX_MANIFEST_FILENAME
     database_path = target / CHROMA_DATABASE_FILENAME
-    if not manifest_path.is_file() or not database_path.is_file():
+    canonical_path = target / CANONICAL_DATASET_FILENAME
+    if (
+        not manifest_path.is_file()
+        or not database_path.is_file()
+        or not canonical_path.is_file()
+    ):
         raise RuntimeError(
             "index target already exists but is incomplete; it will not be "
             f"overwritten or removed automatically: {target}"
         )
 
     existing_manifest = _load_existing_manifest(manifest_path)
-    if not manifests_match(existing_manifest, prepared.manifest()):
+    expected_manifest = prepared.manifest()
+    if not manifests_match(existing_manifest, expected_manifest):
         raise RuntimeError(
             "index target already exists with a different manifest; it will not "
             f"be overwritten automatically: {target}"
+        )
+    if sha256_file(canonical_path) != expected_manifest["canonical_file_sha256"]:
+        raise RuntimeError(
+            "canonical dataset file does not match its manifest; the index will "
+            f"not be reused: {target}"
         )
     stored_count = _stored_document_count(target, prepared.collection_name)
     if stored_count != len(prepared.chunks):
@@ -122,6 +135,9 @@ def build_index(prepared: PreparedIndex, *, batch_size: int) -> str:
         ) from error
 
     try:
+        canonical_path = prepared.output_path / CANONICAL_DATASET_FILENAME
+        canonical_path.write_text(prepared.canonical_json(), encoding="utf-8")
+
         from langchain_chroma import Chroma
         from langchain_core.documents import Document
         from langchain_huggingface import HuggingFaceEmbeddings
@@ -206,6 +222,9 @@ def _summary(prepared: PreparedIndex) -> dict[str, Any]:
         "mode": "build" if prepared.output_path.exists() else "validation",
         "source": str(prepared.source_path),
         "planned_output": str(prepared.output_path),
+        "canonical_dataset": str(
+            prepared.output_path / CANONICAL_DATASET_FILENAME
+        ),
         "index_version": prepared.version,
         "embedding_model": prepared.embedding_model,
         "collection_name": prepared.collection_name,

@@ -8,14 +8,26 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    AnyHttpUrl,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 
-INDEX_SCHEMA_VERSION = "1"
+INDEX_SCHEMA_VERSION = "2"
+SUPPORTED_INDEX_SCHEMA_VERSIONS = frozenset({"1", INDEX_SCHEMA_VERSION})
+SCHEME_RECORD_SCHEMA_VERSION = "1"
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 DEFAULT_COLLECTION_NAME = "langchain"
 DEFAULT_DISTANCE_METRIC = "cosine"
@@ -23,6 +35,7 @@ DEFAULT_CHUNK_SIZE = 1_000
 DEFAULT_CHUNK_OVERLAP = 120
 INDEX_MANIFEST_FILENAME = "index_manifest.json"
 CHROMA_DATABASE_FILENAME = "chroma.sqlite3"
+CANONICAL_DATASET_FILENAME = "canonical_schemes.json"
 
 MetadataValue = str | int | float | bool
 
@@ -183,6 +196,19 @@ class SchemeRecord(BaseModel):
     exclusions: str | None = None
     application_process: str | None = None
     faqs: str | None = None
+    required_documents: tuple[str, ...] = Field(default_factory=tuple)
+    source_url: AnyHttpUrl | None = None
+    source_type: Literal["official", "aggregator", "manual", "unknown"] = "unknown"
+    publication_status: Literal["active", "inactive", "unknown"] = "unknown"
+    effective_from: date | None = None
+    effective_until: date | None = None
+    last_verified_at: AwareDatetime | None = None
+    record_schema_version: Literal["1"] = SCHEME_RECORD_SCHEMA_VERSION
+    record_version: int = Field(default=1, ge=1)
+    validation_state: Literal["unverified", "verified", "needs_review"] = (
+        "unverified"
+    )
+    reviewer_id: str | None = None
 
     @field_validator("scheme_id", "slug", mode="before")
     @classmethod
@@ -203,36 +229,101 @@ class SchemeRecord(BaseModel):
             return value
         return normalize_text(value)
 
-    @field_validator("exclusions", "application_process", "faqs", mode="before")
+    @field_validator(
+        "exclusions",
+        "application_process",
+        "faqs",
+        "reviewer_id",
+        mode="before",
+    )
     @classmethod
     def normalize_optional_text(cls, value: Any) -> Any:
         return _normalize_optional_text(value)
 
-    @field_validator("states", "tags", "categories", mode="before")
+    @field_validator(
+        "states",
+        "tags",
+        "categories",
+        "required_documents",
+        mode="before",
+    )
     @classmethod
     def normalize_string_list(cls, value: Any) -> Any:
         return _normalize_string_list(value)
+
+    @model_validator(mode="after")
+    def validate_provenance(self) -> "SchemeRecord":
+        if (
+            self.effective_from is not None
+            and self.effective_until is not None
+            and self.effective_until < self.effective_from
+        ):
+            raise ValueError("effective_until must not be before effective_from")
+
+        if self.validation_state == "verified":
+            missing_fields: list[str] = []
+            if self.source_url is None:
+                missing_fields.append("source_url")
+            if self.source_type != "official":
+                missing_fields.append("source_type=official")
+            if self.publication_status == "unknown":
+                missing_fields.append("publication_status")
+            if self.last_verified_at is None:
+                missing_fields.append("last_verified_at")
+            if self.reviewer_id is None:
+                missing_fields.append("reviewer_id")
+            if missing_fields:
+                raise ValueError(
+                    "verified records require " + ", ".join(missing_fields)
+                )
+        return self
 
 
 @dataclass(frozen=True)
 class ValidationReport:
     source_records: int
+    unique_scheme_ids: int
     unique_records: int
     exact_duplicate_ids: int
     duplicate_content_groups: int
+    alias_ids_collapsed: int
     duplicate_name_groups: int
     slug_collision_groups: int
     records_without_states: int
+    verified_records: int
+    unverified_records: int
+    records_missing_source_url: int
+    scheme_id_aliases: tuple[tuple[str, str], ...]
+    duplicate_names: tuple[tuple[str, tuple[str, ...]], ...]
+    slug_collisions: tuple[tuple[str, tuple[str, ...]], ...]
 
-    def to_dict(self) -> dict[str, int]:
+    @property
+    def alias_map(self) -> dict[str, str]:
+        return dict(self.scheme_id_aliases)
+
+    def to_dict(self) -> dict[str, Any]:
         return {
             "source_records": self.source_records,
+            "unique_scheme_ids": self.unique_scheme_ids,
             "unique_records": self.unique_records,
             "exact_duplicate_ids": self.exact_duplicate_ids,
             "duplicate_content_groups": self.duplicate_content_groups,
+            "alias_ids_collapsed": self.alias_ids_collapsed,
             "duplicate_name_groups": self.duplicate_name_groups,
             "slug_collision_groups": self.slug_collision_groups,
             "records_without_states": self.records_without_states,
+            "verified_records": self.verified_records,
+            "unverified_records": self.unverified_records,
+            "records_missing_source_url": self.records_missing_source_url,
+            "scheme_id_aliases": self.alias_map,
+            "duplicate_names": [
+                {"name": name, "scheme_ids": list(scheme_ids)}
+                for name, scheme_ids in self.duplicate_names
+            ],
+            "slug_collisions": [
+                {"slug": slug, "scheme_ids": list(scheme_ids)}
+                for slug, scheme_ids in self.slug_collisions
+            ],
         }
 
 
@@ -259,7 +350,16 @@ class PreparedIndex:
     chunks: tuple[SchemeChunk, ...]
     validation: ValidationReport
 
+    def canonical_json(self) -> str:
+        return render_canonical_dataset(
+            self.records,
+            scheme_id_aliases=self.validation.scheme_id_aliases,
+        )
+
     def manifest(self) -> dict[str, Any]:
+        canonical_file_sha256 = hashlib.sha256(
+            self.canonical_json().encode("utf-8")
+        ).hexdigest()
         return {
             "status": "complete",
             "index_schema_version": INDEX_SCHEMA_VERSION,
@@ -267,6 +367,8 @@ class PreparedIndex:
             "source_file": self.source_path.name,
             "input_sha256": self.input_sha256,
             "canonical_sha256": self.canonical_sha256,
+            "canonical_dataset_file": CANONICAL_DATASET_FILENAME,
+            "canonical_file_sha256": canonical_file_sha256,
             "embedding_model": self.embedding_model,
             "collection_name": self.collection_name,
             "distance_metric": self.distance_metric,
@@ -302,15 +404,33 @@ def _canonical_record(record: SchemeRecord, *, exclude_id: bool = False) -> str:
     return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _duplicate_group_count(values: Iterable[str]) -> int:
-    counts: dict[str, int] = {}
-    for value in values:
-        counts[value] = counts.get(value, 0) + 1
-    return sum(1 for count in counts.values() if count > 1)
+def record_content_sha256(record: SchemeRecord) -> str:
+    return hashlib.sha256(_canonical_record(record).encode("utf-8")).hexdigest()
+
+
+def _duplicate_record_groups(
+    records: Sequence[SchemeRecord],
+    attribute: Literal["name", "slug"],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    groups: dict[str, list[SchemeRecord]] = {}
+    for record in records:
+        display_value = getattr(record, attribute)
+        groups.setdefault(display_value.casefold(), []).append(record)
+
+    duplicates = []
+    for group in groups.values():
+        if len(group) > 1:
+            duplicates.append(
+                (
+                    getattr(group[0], attribute),
+                    tuple(sorted(record.scheme_id for record in group)),
+                )
+            )
+    return tuple(sorted(duplicates, key=lambda item: item[0].casefold()))
 
 
 def validate_schemes(raw_data: Any) -> tuple[tuple[SchemeRecord, ...], ValidationReport]:
-    """Validate, normalize, and safely collapse exact duplicate IDs."""
+    """Validate, normalize, and canonicalize exact duplicate records."""
 
     if not isinstance(raw_data, list):
         raise DatasetValidationError(("top-level JSON value must be an array",))
@@ -354,29 +474,56 @@ def validate_schemes(raw_data: Any) -> tuple[tuple[SchemeRecord, ...], Validatio
     if issues:
         raise DatasetValidationError(issues)
 
-    records = tuple(
+    unique_id_records = tuple(
         sorted(
             (item[1] for item in unique_by_id.values()),
             key=lambda record: record.scheme_id,
         )
     )
-    if not records:
+    if not unique_id_records:
         raise DatasetValidationError(("dataset contains no valid scheme records",))
+
+    content_groups: dict[str, list[SchemeRecord]] = {}
+    for record in unique_id_records:
+        content_groups.setdefault(
+            _canonical_record(record, exclude_id=True),
+            [],
+        ).append(record)
+
+    canonical_records: list[SchemeRecord] = []
+    aliases: dict[str, str] = {}
+    duplicate_content_groups = 0
+    for group in content_groups.values():
+        ordered_group = sorted(group, key=lambda record: record.scheme_id)
+        canonical = ordered_group[0]
+        canonical_records.append(canonical)
+        if len(ordered_group) > 1:
+            duplicate_content_groups += 1
+            for alias in ordered_group[1:]:
+                aliases[alias.scheme_id] = canonical.scheme_id
+
+    records = tuple(sorted(canonical_records, key=lambda record: record.scheme_id))
+    duplicate_names = _duplicate_record_groups(records, "name")
+    slug_collisions = _duplicate_record_groups(records, "slug")
 
     report = ValidationReport(
         source_records=len(raw_data),
+        unique_scheme_ids=len(unique_id_records),
         unique_records=len(records),
         exact_duplicate_ids=exact_duplicate_ids,
-        duplicate_content_groups=_duplicate_group_count(
-            _canonical_record(record, exclude_id=True) for record in records
-        ),
-        duplicate_name_groups=_duplicate_group_count(
-            record.name.casefold() for record in records
-        ),
-        slug_collision_groups=_duplicate_group_count(
-            record.slug.casefold() for record in records
-        ),
+        duplicate_content_groups=duplicate_content_groups,
+        alias_ids_collapsed=len(aliases),
+        duplicate_name_groups=len(duplicate_names),
+        slug_collision_groups=len(slug_collisions),
         records_without_states=sum(not record.states for record in records),
+        verified_records=sum(record.validation_state == "verified" for record in records),
+        unverified_records=sum(
+            record.validation_state != "verified" for record in records
+        ),
+        records_missing_source_url=sum(record.source_url is None for record in records),
+        scheme_id_aliases=tuple(sorted(aliases.items())),
+        duplicate_names=duplicate_names,
+        slug_collisions=slug_collisions,
     )
     return records, report
 
@@ -466,23 +613,64 @@ _SECTIONS = (
 def build_chunks(
     records: Sequence[SchemeRecord],
     *,
+    scheme_id_aliases: Mapping[str, str] | None = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> tuple[SchemeChunk, ...]:
     chunks: list[SchemeChunk] = []
+    aliases_by_canonical: dict[str, list[str]] = {}
+    for alias_id, canonical_id in (scheme_id_aliases or {}).items():
+        aliases_by_canonical.setdefault(canonical_id, []).append(alias_id)
+    name_counts: dict[str, int] = {}
+    slug_counts: dict[str, int] = {}
+    for record in records:
+        normalized_name = record.name.casefold()
+        normalized_slug = record.slug.casefold()
+        name_counts[normalized_name] = name_counts.get(normalized_name, 0) + 1
+        slug_counts[normalized_slug] = slug_counts.get(normalized_slug, 0) + 1
 
     for record in records:
         states = ", ".join(record.states) if record.states else "Unspecified"
+        alias_ids = sorted(aliases_by_canonical.get(record.scheme_id, []))
         shared_metadata: dict[str, MetadataValue] = {
             "scheme_id": record.scheme_id,
+            "alias_scheme_ids": json.dumps(alias_ids, ensure_ascii=False),
             "slug": record.slug,
             "name": record.name,
             "ministry": record.ministry,
             "states": json.dumps(record.states, ensure_ascii=False),
             "categories": json.dumps(record.categories, ensure_ascii=False),
             "tags": json.dumps(record.tags, ensure_ascii=False),
+            "required_documents": json.dumps(
+                record.required_documents,
+                ensure_ascii=False,
+            ),
             "index_schema_version": INDEX_SCHEMA_VERSION,
-            "source_status": "unverified",
+            "record_schema_version": record.record_schema_version,
+            "record_version": record.record_version,
+            "record_content_sha256": record_content_sha256(record),
+            "source_url": str(record.source_url) if record.source_url else "",
+            "source_type": record.source_type,
+            "source_status": record.validation_state,
+            "publication_status": record.publication_status,
+            "last_verified_at": (
+                record.last_verified_at.isoformat()
+                if record.last_verified_at is not None
+                else ""
+            ),
+            "effective_from": (
+                record.effective_from.isoformat()
+                if record.effective_from is not None
+                else ""
+            ),
+            "effective_until": (
+                record.effective_until.isoformat()
+                if record.effective_until is not None
+                else ""
+            ),
+            "reviewer_id": record.reviewer_id or "",
+            "duplicate_name_review_required": name_counts[record.name.casefold()] > 1,
+            "slug_collision_review_required": slug_counts[record.slug.casefold()] > 1,
         }
 
         for section, label, field_name in _SECTIONS:
@@ -531,23 +719,69 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def canonical_dataset_sha256(records: Sequence[SchemeRecord]) -> str:
-    serialized = "\n".join(
-        sorted(_canonical_record(record) for record in records)
+def canonical_dataset_sha256(
+    records: Sequence[SchemeRecord],
+    *,
+    scheme_id_aliases: Mapping[str, str] | Iterable[tuple[str, str]] = (),
+) -> str:
+    canonical_document = _canonical_dataset_document(
+        records,
+        scheme_id_aliases=scheme_id_aliases,
+    )
+    serialized = json.dumps(
+        canonical_document,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
     )
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _canonical_dataset_document(
+    records: Sequence[SchemeRecord],
+    *,
+    scheme_id_aliases: Mapping[str, str] | Iterable[tuple[str, str]] = (),
+) -> dict[str, Any]:
+    aliases = dict(scheme_id_aliases)
+    ordered_records = sorted(records, key=lambda record: record.scheme_id)
+    canonical_records = []
+    for record in ordered_records:
+        record_data = record.model_dump(mode="json")
+        record_data["content_sha256"] = record_content_sha256(record)
+        canonical_records.append(record_data)
+    return {
+        "record_schema_version": SCHEME_RECORD_SCHEMA_VERSION,
+        "records": canonical_records,
+        "scheme_id_aliases": dict(sorted(aliases.items())),
+    }
+
+
+def render_canonical_dataset(
+    records: Sequence[SchemeRecord],
+    *,
+    scheme_id_aliases: Mapping[str, str] | Iterable[tuple[str, str]] = (),
+) -> str:
+    document = _canonical_dataset_document(
+        records,
+        scheme_id_aliases=scheme_id_aliases,
+    )
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
 def index_version(
     records: Sequence[SchemeRecord],
     *,
+    scheme_id_aliases: Mapping[str, str] | Iterable[tuple[str, str]] = (),
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
     collection_name: str = DEFAULT_COLLECTION_NAME,
     distance_metric: str = DEFAULT_DISTANCE_METRIC,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
 ) -> str:
-    canonical_hash = canonical_dataset_sha256(records)
+    canonical_hash = canonical_dataset_sha256(
+        records,
+        scheme_id_aliases=scheme_id_aliases,
+    )
     version_payload = json.dumps(
         {
             "canonical_sha256": canonical_hash,
@@ -592,12 +826,17 @@ def prepare_index(
     records, validation = load_schemes(source_path)
     chunks = build_chunks(
         records,
+        scheme_id_aliases=validation.alias_map,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
     )
-    canonical_hash = canonical_dataset_sha256(records)
+    canonical_hash = canonical_dataset_sha256(
+        records,
+        scheme_id_aliases=validation.scheme_id_aliases,
+    )
     version = index_version(
         records,
+        scheme_id_aliases=validation.scheme_id_aliases,
         embedding_model=embedding_model,
         collection_name=collection_name,
         distance_metric=distance_metric,
@@ -627,6 +866,8 @@ def manifests_match(existing: Mapping[str, Any], expected: Mapping[str, Any]) ->
         "index_schema_version",
         "index_version",
         "canonical_sha256",
+        "canonical_dataset_file",
+        "canonical_file_sha256",
         "embedding_model",
         "collection_name",
         "distance_metric",
@@ -648,8 +889,18 @@ def runtime_config_from_manifest(
         raise RuntimeError("index manifest must be a JSON object")
     if manifest.get("status") != "complete":
         raise RuntimeError("index manifest does not describe a complete build")
-    if manifest.get("index_schema_version") != INDEX_SCHEMA_VERSION:
+    schema_version = manifest.get("index_schema_version")
+    if schema_version not in SUPPORTED_INDEX_SCHEMA_VERSIONS:
         raise RuntimeError("index manifest schema version is not supported")
+    if schema_version == "2":
+        if manifest.get("canonical_dataset_file") != CANONICAL_DATASET_FILENAME:
+            raise RuntimeError("index manifest has an invalid canonical dataset file")
+        canonical_file_sha256 = manifest.get("canonical_file_sha256")
+        if not isinstance(canonical_file_sha256, str) or re.fullmatch(
+            r"[0-9a-f]{64}",
+            canonical_file_sha256,
+        ) is None:
+            raise RuntimeError("index manifest has an invalid canonical file hash")
 
     embedding_model = manifest.get("embedding_model")
     collection_name = manifest.get("collection_name")
@@ -709,4 +960,15 @@ def load_runtime_index_config(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise RuntimeError(f"index manifest is invalid JSON: {manifest_path}") from error
-    return runtime_config_from_manifest(resolved_index, manifest)
+    config = runtime_config_from_manifest(resolved_index, manifest)
+    if manifest.get("index_schema_version") == "2":
+        canonical_path = resolved_index / CANONICAL_DATASET_FILENAME
+        if not canonical_path.is_file():
+            raise RuntimeError(
+                f"canonical scheme dataset is missing: {canonical_path}"
+            )
+        if sha256_file(canonical_path) != manifest["canonical_file_sha256"]:
+            raise RuntimeError(
+                f"canonical scheme dataset hash does not match: {canonical_path}"
+            )
+    return config

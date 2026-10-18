@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import copy
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import patch
 
 import rebuild_db
@@ -93,6 +96,15 @@ class SchemeValidationTests(unittest.TestCase):
             chunks_by_section["benefits"].page_content,
         )
         self.assertEqual(chunks_by_section["overview"].metadata["name"], "Scheme One")
+        self.assertEqual(chunks_by_section["overview"].metadata["source_url"], "")
+        self.assertEqual(
+            chunks_by_section["overview"].metadata["source_type"],
+            "unknown",
+        )
+        self.assertEqual(
+            chunks_by_section["overview"].metadata["source_status"],
+            "unverified",
+        )
         self.assertNotIn("None", "\n".join(chunk.page_content for chunk in chunks))
 
     def test_blank_required_fields_are_rejected(self) -> None:
@@ -140,6 +152,85 @@ class SchemeValidationTests(unittest.TestCase):
         self.assertEqual(report.source_records, 2)
         self.assertEqual(report.unique_records, 1)
         self.assertEqual(report.exact_duplicate_ids, 1)
+
+    def test_identical_cross_id_record_is_collapsed_with_an_alias(self) -> None:
+        alias = scheme_fixture(scheme_id="scheme-2")
+
+        records, report = validate_schemes([scheme_fixture(), alias])
+
+        self.assertEqual([record.scheme_id for record in records], ["scheme-1"])
+        self.assertEqual(report.unique_scheme_ids, 2)
+        self.assertEqual(report.unique_records, 1)
+        self.assertEqual(report.duplicate_content_groups, 1)
+        self.assertEqual(report.alias_ids_collapsed, 1)
+        self.assertEqual(report.alias_map, {"scheme-2": "scheme-1"})
+
+        chunks = build_chunks(records, scheme_id_aliases=report.alias_map)
+        self.assertEqual(chunks[0].metadata["alias_scheme_ids"], '["scheme-2"]')
+
+    def test_materially_different_duplicate_name_is_retained_for_review(self) -> None:
+        second = scheme_fixture(
+            scheme_id="scheme-2",
+            slug="scheme-two",
+            description="Different published details.",
+        )
+
+        records, report = validate_schemes([scheme_fixture(), second])
+        chunks = build_chunks(records)
+
+        self.assertEqual(len(records), 2)
+        self.assertEqual(report.duplicate_name_groups, 1)
+        self.assertEqual(report.alias_ids_collapsed, 0)
+        self.assertEqual(
+            report.duplicate_names,
+            (("Scheme One", ("scheme-1", "scheme-2")),),
+        )
+        self.assertTrue(
+            all(chunk.metadata["duplicate_name_review_required"] for chunk in chunks)
+        )
+
+    def test_verified_records_require_complete_official_provenance(self) -> None:
+        with self.assertRaises(DatasetValidationError) as context:
+            validate_schemes(
+                [scheme_fixture(validation_state="verified")]
+            )
+
+        self.assertIn("verified records require", str(context.exception))
+
+        records, report = validate_schemes(
+            [
+                scheme_fixture(
+                    source_url="https://example.gov/schemes/one",
+                    source_type="official",
+                    publication_status="active",
+                    last_verified_at="2026-10-18T09:30:00+05:30",
+                    validation_state="verified",
+                    reviewer_id="reviewer-1",
+                )
+            ]
+        )
+        chunks = build_chunks(records)
+
+        self.assertEqual(report.verified_records, 1)
+        self.assertEqual(report.records_missing_source_url, 0)
+        self.assertEqual(chunks[0].metadata["source_status"], "verified")
+        self.assertEqual(
+            chunks[0].metadata["source_url"],
+            "https://example.gov/schemes/one",
+        )
+
+    def test_invalid_effective_date_range_is_rejected(self) -> None:
+        with self.assertRaises(DatasetValidationError) as context:
+            validate_schemes(
+                [
+                    scheme_fixture(
+                        effective_from="2026-10-18",
+                        effective_until="2026-10-17",
+                    )
+                ]
+            )
+
+        self.assertIn("effective_until", str(context.exception))
 
     def test_conflicting_duplicate_id_fails_closed(self) -> None:
         conflicting = scheme_fixture(name="Different Scheme Name")
@@ -203,6 +294,17 @@ class DeterminismTests(unittest.TestCase):
             index_version(ordered, collection_name="another-collection"),
         )
 
+        aliased_records, alias_report = validate_schemes(
+            [first, {**first, "scheme_id": "scheme-alias"}]
+        )
+        self.assertNotEqual(
+            index_version(aliased_records),
+            index_version(
+                aliased_records,
+                scheme_id_aliases=alias_report.scheme_id_aliases,
+            ),
+        )
+
     def test_split_text_is_deterministic_and_bounded(self) -> None:
         source = " ".join(f"word-{index}" for index in range(150))
 
@@ -225,6 +327,27 @@ class DeterminismTests(unittest.TestCase):
 
 
 class ManifestAndCliTests(unittest.TestCase):
+    def test_stored_document_count_opens_existing_collection_without_embedding(self) -> None:
+        fake_module = ModuleType("langchain_chroma")
+
+        class FakeCollection:
+            def count(self) -> int:
+                return 7
+
+        class FakeChroma:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+                self._collection = FakeCollection()
+
+        fake_module.Chroma = FakeChroma
+        with patch.dict("sys.modules", {"langchain_chroma": fake_module}):
+            count = rebuild_db._stored_document_count(
+                Path("existing-index"),
+                "langchain",
+            )
+
+        self.assertEqual(count, 7)
+
     def test_manifest_reuse_compares_artifact_identity_not_raw_provenance(self) -> None:
         expected = prepared_fixture().manifest()
         existing = {
@@ -239,6 +362,31 @@ class ManifestAndCliTests(unittest.TestCase):
         existing["collection_name"] = "wrong-collection"
         self.assertFalse(manifests_match(existing, expected))
 
+    def test_canonical_dataset_contains_normalized_records_and_aliases(self) -> None:
+        first = scheme_fixture(name="  Scheme&nbsp;One  ")
+        alias = {**first, "scheme_id": "scheme-2"}
+        records, validation = validate_schemes([first, alias])
+        prepared = prepared_fixture()
+        canonical_document = json.loads(
+            replace(
+                prepared,
+                records=records,
+                validation=validation,
+            ).canonical_json()
+        )
+
+        self.assertEqual(canonical_document["records"][0]["name"], "Scheme One")
+        self.assertRegex(
+            canonical_document["records"][0]["content_sha256"],
+            r"^[0-9a-f]{64}$",
+        )
+        self.assertEqual(
+            canonical_document["scheme_id_aliases"],
+            {"scheme-2": "scheme-1"},
+        )
+        self.assertNotIn("source_url", first)
+        self.assertIsNone(canonical_document["records"][0]["source_url"])
+
     def test_runtime_config_requires_a_complete_compatible_manifest(self) -> None:
         manifest = prepared_fixture().manifest()
 
@@ -248,6 +396,28 @@ class ManifestAndCliTests(unittest.TestCase):
         self.assertEqual(config.collection_name, DEFAULT_COLLECTION_NAME)
         self.assertEqual(config.distance_metric, DEFAULT_DISTANCE_METRIC)
         self.assertEqual(config.expected_document_count, manifest["document_count"])
+
+        legacy_manifest = {
+            key: value
+            for key, value in manifest.items()
+            if key not in {"canonical_dataset_file", "canonical_file_sha256"}
+        }
+        legacy_manifest["index_schema_version"] = "1"
+        legacy_config = runtime_config_from_manifest(
+            Path("versioned-index-v1"),
+            legacy_manifest,
+        )
+        self.assertEqual(legacy_config.collection_name, DEFAULT_COLLECTION_NAME)
+
+        for missing_field in ("canonical_dataset_file", "canonical_file_sha256"):
+            with self.subTest(missing=missing_field):
+                incomplete_manifest = dict(manifest)
+                incomplete_manifest.pop(missing_field)
+                with self.assertRaises(RuntimeError):
+                    runtime_config_from_manifest(
+                        Path("versioned-index-v2"),
+                        incomplete_manifest,
+                    )
 
         for field_name, invalid_value in (
             ("status", "building"),
@@ -275,6 +445,10 @@ class ManifestAndCliTests(unittest.TestCase):
             patch.object(Path, "is_file", return_value=True),
             patch("rebuild_db._load_existing_manifest", return_value=manifest),
             patch(
+                "rebuild_db.sha256_file",
+                return_value=manifest["canonical_file_sha256"],
+            ),
+            patch(
                 "rebuild_db._stored_document_count",
                 return_value=len(prepared.chunks),
             ),
@@ -286,6 +460,10 @@ class ManifestAndCliTests(unittest.TestCase):
             patch.object(Path, "is_dir", return_value=True),
             patch.object(Path, "is_file", return_value=True),
             patch("rebuild_db._load_existing_manifest", return_value=manifest),
+            patch(
+                "rebuild_db.sha256_file",
+                return_value=manifest["canonical_file_sha256"],
+            ),
             patch("rebuild_db._stored_document_count", return_value=0),
         ):
             with self.assertRaises(RuntimeError):
