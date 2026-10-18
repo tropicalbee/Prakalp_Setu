@@ -409,7 +409,11 @@ class ManifestAndCliTests(unittest.TestCase):
         )
         self.assertEqual(legacy_config.collection_name, DEFAULT_COLLECTION_NAME)
 
-        for missing_field in ("canonical_dataset_file", "canonical_file_sha256"):
+        for missing_field in (
+            "canonical_dataset_file",
+            "canonical_serialization",
+            "canonical_file_sha256",
+        ):
             with self.subTest(missing=missing_field):
                 incomplete_manifest = dict(manifest)
                 incomplete_manifest.pop(missing_field)
@@ -484,6 +488,59 @@ class ManifestAndCliTests(unittest.TestCase):
                 rebuild_db.build_index(prepared, batch_size=10)
 
         self.assertIn("another build may already be using it", str(context.exception))
+
+    def test_interrupted_index_can_resume_only_with_expected_documents(self) -> None:
+        prepared = prepared_fixture()
+        expected_id = prepared.chunks[0].document_id
+        fake_module = ModuleType("langchain_chroma")
+
+        class FakeCollection:
+            def get(self, **kwargs: object) -> dict[str, list[str]]:
+                self.kwargs = kwargs
+                return {"ids": [expected_id]}
+
+        class FakeChroma:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+                self._collection = FakeCollection()
+
+        fake_module.Chroma = FakeChroma
+        manifest = prepared.manifest()
+        with (
+            patch.object(Path, "exists", return_value=False),
+            patch.object(Path, "is_file", return_value=True),
+            patch(
+                "rebuild_db.sha256_file",
+                return_value=manifest["canonical_file_sha256"],
+            ),
+            patch.dict("sys.modules", {"langchain_chroma": fake_module}),
+        ):
+            stored_ids = rebuild_db._resumable_document_ids(prepared)
+
+        self.assertEqual(stored_ids, {expected_id})
+
+        class ForeignCollection:
+            def get(self, **kwargs: object) -> dict[str, list[str]]:
+                return {"ids": ["foreign-document"]}
+
+        class ForeignChroma:
+            def __init__(self, **kwargs: object) -> None:
+                self._collection = ForeignCollection()
+
+        fake_module.Chroma = ForeignChroma
+        with (
+            patch.object(Path, "exists", return_value=False),
+            patch.object(Path, "is_file", return_value=True),
+            patch(
+                "rebuild_db.sha256_file",
+                return_value=manifest["canonical_file_sha256"],
+            ),
+            patch.dict("sys.modules", {"langchain_chroma": fake_module}),
+        ):
+            with self.assertRaises(RuntimeError) as context:
+                rebuild_db._resumable_document_ids(prepared)
+
+        self.assertIn("different build", str(context.exception))
 
     def test_active_index_and_descendants_are_rejected_as_output_roots(self) -> None:
         with self.assertRaises(ValueError):

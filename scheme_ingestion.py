@@ -27,6 +27,7 @@ from pydantic import (
 
 INDEX_SCHEMA_VERSION = "2"
 SUPPORTED_INDEX_SCHEMA_VERSIONS = frozenset({"1", INDEX_SCHEMA_VERSION})
+CANONICAL_SERIALIZATION = "json-utf8-lf-v1"
 SCHEME_RECORD_SCHEMA_VERSION = "1"
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
 DEFAULT_COLLECTION_NAME = "langchain"
@@ -356,10 +357,11 @@ class PreparedIndex:
             scheme_id_aliases=self.validation.scheme_id_aliases,
         )
 
+    def canonical_bytes(self) -> bytes:
+        return self.canonical_json().encode("utf-8")
+
     def manifest(self) -> dict[str, Any]:
-        canonical_file_sha256 = hashlib.sha256(
-            self.canonical_json().encode("utf-8")
-        ).hexdigest()
+        canonical_file_sha256 = hashlib.sha256(self.canonical_bytes()).hexdigest()
         return {
             "status": "complete",
             "index_schema_version": INDEX_SCHEMA_VERSION,
@@ -368,6 +370,7 @@ class PreparedIndex:
             "input_sha256": self.input_sha256,
             "canonical_sha256": self.canonical_sha256,
             "canonical_dataset_file": CANONICAL_DATASET_FILENAME,
+            "canonical_serialization": CANONICAL_SERIALIZATION,
             "canonical_file_sha256": canonical_file_sha256,
             "embedding_model": self.embedding_model,
             "collection_name": self.collection_name,
@@ -785,6 +788,7 @@ def index_version(
     version_payload = json.dumps(
         {
             "canonical_sha256": canonical_hash,
+            "canonical_serialization": CANONICAL_SERIALIZATION,
             "chunk_overlap": chunk_overlap,
             "chunk_size": chunk_size,
             "collection_name": collection_name,
@@ -867,6 +871,7 @@ def manifests_match(existing: Mapping[str, Any], expected: Mapping[str, Any]) ->
         "index_version",
         "canonical_sha256",
         "canonical_dataset_file",
+        "canonical_serialization",
         "canonical_file_sha256",
         "embedding_model",
         "collection_name",
@@ -895,6 +900,8 @@ def runtime_config_from_manifest(
     if schema_version == "2":
         if manifest.get("canonical_dataset_file") != CANONICAL_DATASET_FILENAME:
             raise RuntimeError("index manifest has an invalid canonical dataset file")
+        if manifest.get("canonical_serialization") != CANONICAL_SERIALIZATION:
+            raise RuntimeError("index manifest has an unsupported canonical serialization")
         canonical_file_sha256 = manifest.get("canonical_file_sha256")
         if not isinstance(canonical_file_sha256, str) or re.fullmatch(
             r"[0-9a-f]{64}",
