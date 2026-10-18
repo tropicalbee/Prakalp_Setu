@@ -1,6 +1,182 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ArrowUp, Mic, Square, Globe, Volume2, VolumeX, RefreshCw } from 'lucide-react';
+import { ArrowUp, Download, Mic, Square, Globe, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import './App.css'; 
+
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+
+const requestAnonymousSession = async (storageConsent, signal) => {
+  const requestBody = { storage_consent: storageConsent };
+  if (storageConsent === 'persistent') requestBody.retention_days = 30;
+  const response = await fetch(`${API_BASE_URL}/sessions/anonymous`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(requestBody),
+    signal,
+  });
+  if (!response.ok) throw new Error('Session creation failed');
+
+  const issuedSession = await response.json();
+  return {
+    conversationId: issuedSession.conversation_id,
+    accessToken: issuedSession.access_token,
+    expiresAt: issuedSession.expires_at,
+    storageConsent: issuedSession.storage_consent,
+    dataExpiresAt: issuedSession.data_expires_at,
+  };
+};
+
+const consumeSseStream = async (response, onEvent) => {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let streamResult = { text: '', sources: [], eligibility: null, application: null, error: null };
+
+  const processBlock = (block) => {
+    let eventName = '';
+    const dataLines = [];
+    block.split(/\r?\n/).forEach((line) => {
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+    });
+    if (!eventName || dataLines.length === 0) return;
+
+    const payload = JSON.parse(dataLines.join('\n'));
+    if (eventName === 'token' && typeof payload.text === 'string') {
+      streamResult = { ...streamResult, text: streamResult.text + payload.text };
+    } else if (eventName === 'sources' && Array.isArray(payload.items)) {
+      streamResult = { ...streamResult, sources: payload.items };
+    } else if (eventName === 'result' && payload.eligibility) {
+      streamResult = { ...streamResult, eligibility: payload.eligibility };
+    } else if (eventName === 'result' && payload.application) {
+      streamResult = { ...streamResult, application: payload.application };
+    } else if (eventName === 'error') {
+      streamResult = { ...streamResult, error: payload };
+    }
+    onEvent(eventName, payload, streamResult);
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+
+    let boundary = buffer.match(/\r?\n\r?\n/);
+    while (boundary && boundary.index !== undefined) {
+      processBlock(buffer.slice(0, boundary.index));
+      buffer = buffer.slice(boundary.index + boundary[0].length);
+      boundary = buffer.match(/\r?\n\r?\n/);
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) processBlock(buffer);
+  return streamResult;
+};
+
+const EligibilityAssessment = ({ assessment }) => {
+  if (!assessment || !Array.isArray(assessment.criteria)) return null;
+  const styles = {
+    likely: 'bg-green-100 text-green-800',
+    possible: 'bg-blue-100 text-blue-800',
+    unknown: 'bg-amber-100 text-amber-800',
+    unlikely: 'bg-red-100 text-red-800',
+  };
+  const visibleCriteria = assessment.criteria.slice(0, 8);
+
+  return (
+    <section className="mt-4 rounded-xl border border-gray-200 bg-white p-4 text-sm" aria-label="Eligibility guidance">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Eligibility guidance</p>
+          <h3 className="mt-1 font-semibold text-gray-900">{assessment.scheme_name || 'Selected scheme'}</h3>
+        </div>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${styles[assessment.level] || styles.unknown}`}>
+          {assessment.level || 'unknown'}
+        </span>
+      </div>
+      {visibleCriteria.length > 0 && (
+        <ul className="mt-3 space-y-2">
+          {visibleCriteria.map((criterion) => (
+            <li key={criterion.criterion_id} className="rounded-lg bg-gray-50 p-3">
+              <div className="flex items-start justify-between gap-3">
+                <p className="font-medium text-gray-800">{criterion.explanation}</p>
+                <span className="shrink-0 capitalize text-xs text-gray-600">{String(criterion.status || 'unknown').replace('_', ' ')}</span>
+              </div>
+              <p className="mt-1 text-xs text-gray-600">{criterion.evidence}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {assessment.criteria.length > visibleCriteria.length && (
+        <p className="mt-2 text-xs text-gray-500">
+          {assessment.criteria.length - visibleCriteria.length} more conditions require review.
+        </p>
+      )}
+      <p className="mt-3 text-xs text-amber-700">
+        {assessment.disclaimer || 'This is guidance only, not an official eligibility decision.'}
+      </p>
+    </section>
+  );
+};
+
+const ApplicationChecklist = ({ assistance, onUpdate, disabled }) => {
+  const checklist = assistance?.checklist;
+  if (!checklist || !Array.isArray(checklist.items)) return null;
+
+  return (
+    <section className="mt-4 rounded-xl border border-gray-200 bg-white p-4 text-sm" aria-label="Application checklist">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Application checklist</p>
+          <h3 className="mt-1 font-semibold text-gray-900">{checklist.scheme_name}</h3>
+        </div>
+        <span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-semibold text-blue-800">
+          {checklist.completed_count}/{checklist.total_completable} complete
+        </span>
+      </div>
+      <ol className="mt-3 space-y-2">
+        {checklist.items.map((item, index) => (
+          <li key={item.item_id} className="rounded-lg bg-gray-50 p-3">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 text-xs font-semibold text-gray-500">{index + 1}</span>
+              <div className="min-w-0 flex-1">
+                <p className={item.status === 'completed' ? 'text-gray-500 line-through' : 'text-gray-800'}>
+                  {item.title}
+                </p>
+                <p className="mt-1 text-xs capitalize text-gray-500">{String(item.status).replace('_', ' ')}</p>
+              </div>
+              {item.can_complete && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onUpdate(index + 1, item.status === 'completed')}
+                  className="shrink-0 rounded-full border border-gray-300 px-2.5 py-1 text-xs font-medium text-gray-700 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {item.status === 'completed' ? 'Reopen' : 'Mark complete'}
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+      {assistance.update_error && (
+        <p className="mt-3 text-xs text-red-700">{assistance.update_error}</p>
+      )}
+      {assistance.action_blocked && (
+        <p className="mt-3 text-xs font-medium text-red-700">The requested external action was not performed.</p>
+      )}
+      <p className="mt-3 text-xs text-amber-700">{assistance.safety_boundary}</p>
+      {checklist.source_url && (
+        <a
+          href={checklist.source_url}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-block font-medium text-blue-700 hover:underline"
+        >
+          Open official source
+        </a>
+      )}
+    </section>
+  );
+};
 
 // --- Reusable SVG Hourglass Icon ---
 const HourglassIcon = ({ className = "w-4 h-4" }) => (
@@ -8,6 +184,49 @@ const HourglassIcon = ({ className = "w-4 h-4" }) => (
     <path d="M160 64C142.3 64 128 78.3 128 96C128 113.7 142.3 128 160 128L160 139C160 181.4 176.9 222.1 206.9 252.1L274.8 320L206.9 387.9C176.9 417.9 160 458.6 160 501L160 512C142.3 512 128 526.3 128 544C128 561.7 142.3 576 160 576L480 576C497.7 576 512 561.7 512 544C512 526.3 497.7 512 480 512L480 501C480 458.6 463.1 417.9 433.1 387.9L365.2 320L433.1 252.1C463.1 222.1 480 181.4 480 139L480 128C497.7 128 512 113.7 512 96C512 78.3 497.7 64 480 64L160 64zM416 501L416 512L224 512L224 501C224 475.5 234.1 451.1 252.1 433.1L320 365.2L387.9 433.1C405.9 451.1 416 475.5 416 501z"/>
   </svg>
 );
+
+const EvidenceCards = ({ sources }) => {
+  if (!Array.isArray(sources) || sources.length === 0) return null;
+  return (
+    <div className="mt-4 space-y-3" aria-label="Scheme evidence">
+      {sources.map((source, index) => {
+        const isVerified = source.source_status === 'verified';
+        const freshness = source.last_verified_at
+          ? new Date(source.last_verified_at).toLocaleDateString()
+          : 'Not yet verified';
+        return (
+          <article
+            key={`${source.scheme_id}-${source.section}-${index}`}
+            className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="font-semibold text-gray-900">{source.scheme_name}</h3>
+                <p className="mt-0.5 capitalize text-xs text-gray-500">{source.section}</p>
+              </div>
+              <span className={`rounded-full px-2 py-1 text-xs ${isVerified ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                {isVerified ? `Verified ${freshness}` : 'Needs official verification'}
+              </span>
+            </div>
+            <p className="mt-3 whitespace-pre-wrap text-gray-700">{source.supporting_text}</p>
+            {source.source_url ? (
+              <a
+                href={source.source_url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-block font-medium text-blue-700 hover:underline"
+              >
+                Open official source
+              </a>
+            ) : (
+              <p className="mt-3 text-xs text-amber-700">No verified official source link is available.</p>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+};
 
 // 1. UI TRANSLATION DICTIONARY (11 Languages)
 const translations = {
@@ -106,7 +325,9 @@ export default function App() {
   const [apiLanguageCode, setApiLanguageCode] = useState('en-IN');
   const [isAudioEnabled, setIsAudioEnabled] = useState(true); 
   
-  const [sessionId, setSessionId] = useState(Date.now().toString());
+  const [session, setSession] = useState(null);
+  const [sessionError, setSessionError] = useState(false);
+  const [persistChat, setPersistChat] = useState(false);
   
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
@@ -117,8 +338,22 @@ export default function App() {
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const chatEndRef = useRef(null);
+  const pendingRequestRef = useRef(null);
+  const chatAbortControllerRef = useRef(null);
+  const transcriptionAbortControllerRef = useRef(null);
 
-  const t = translations[uiLanguage]; 
+  const t = translations[uiLanguage];
+
+  const createSession = async (storageConsent = persistChat ? 'persistent' : 'session_only') => {
+    try {
+      setSession(await requestAnonymousSession(storageConsent));
+      setSessionError(false);
+      return true;
+    } catch {
+      setSessionError(true);
+      return false;
+    }
+  };
 
   const scrollToBottom = () => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -127,6 +362,16 @@ export default function App() {
   useEffect(() => {
     scrollToBottom();
   }, [messages, isTyping]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestAnonymousSession('session_only', controller.signal)
+      .then(setSession)
+      .catch((error) => {
+        if (error.name !== 'AbortError') setSessionError(true);
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     let timer;
@@ -154,8 +399,30 @@ export default function App() {
     }
   };
 
-  const handleReset = () => {
+  const handleReset = async () => {
+    if (messages.length > 0 && !window.confirm('Delete this chat and its saved data?')) return;
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    chatAbortControllerRef.current?.abort();
+    transcriptionAbortControllerRef.current?.abort();
+
+    if (session) {
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/conversations/${session.conversationId}`,
+          {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${session.accessToken}` },
+          },
+        );
+        if (!response.ok && response.status !== 404) throw new Error('Delete failed');
+      } catch {
+        setMessages(prev => [
+          ...prev,
+          { role: 'bot', content: 'The chat could not be deleted. Please try again.' },
+        ]);
+        return;
+      }
+    }
     
     setMessages([]);
     setInputValue('');
@@ -164,7 +431,53 @@ export default function App() {
     
     setUiLanguage('English');
     setApiLanguageCode('en-IN');
-    setSessionId(Date.now().toString());
+    setSession(null);
+    setSessionError(false);
+    pendingRequestRef.current = null;
+    createSession();
+  };
+
+  const handlePersistenceChange = async (event) => {
+    const shouldPersist = event.target.checked;
+    if (messages.length > 0 || isTyping) return;
+
+    if (session) {
+      try {
+        const response = await fetch(`${API_BASE_URL}/conversations/${session.conversationId}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${session.accessToken}` },
+        });
+        if (!response.ok) throw new Error('Delete failed');
+      } catch {
+        setSessionError(true);
+        return;
+      }
+    }
+    setPersistChat(shouldPersist);
+    setSession(null);
+    await createSession(shouldPersist ? 'persistent' : 'session_only');
+  };
+
+  const handleExport = async () => {
+    if (!session) return;
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/conversations/${session.conversationId}/export`,
+        { headers: { 'Authorization': `Bearer ${session.accessToken}` } },
+      );
+      if (!response.ok) throw new Error('Export failed');
+      const blobUrl = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `prakalp-setu-${session.conversationId}.json`;
+      link.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      setMessages(prev => [
+        ...prev,
+        { role: 'bot', content: 'The chat export could not be created.' },
+      ]);
+    }
   };
 
   const speakText = (text) => {
@@ -177,21 +490,42 @@ export default function App() {
     }
   };
 
+  const cancelActiveRequest = () => {
+    chatAbortControllerRef.current?.abort();
+    transcriptionAbortControllerRef.current?.abort();
+  };
+
   const handleSend = async (textToSend = inputValue) => {
-    if (!textToSend.trim() || cooldown > 0) return;
+    if (!textToSend.trim() || cooldown > 0 || !session || isTyping) return;
     
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     
     const userMsg = textToSend;
+    const existingRequest = pendingRequestRef.current;
+    const requestId = existingRequest?.message === userMsg
+      ? existingRequest.requestId
+      : crypto.randomUUID();
+    pendingRequestRef.current = { message: userMsg, requestId };
     setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
     setInputValue('');
     setIsTyping(true);
+    const controller = new AbortController();
+    chatAbortControllerRef.current = controller;
 
     try {
-      const response = await fetch('http://localhost:8000/chat', {
+      const response = await fetch(`${API_BASE_URL}/chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: userMsg, thread_id: sessionId, language: apiLanguageCode }),
+        headers: {
+          'Authorization': `Bearer ${session.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          message: userMsg,
+          conversation_id: session.conversationId,
+          request_id: requestId,
+          locale: apiLanguageCode,
+        }),
+        signal: controller.signal,
       });
 
       if (response.status === 429) {
@@ -214,34 +548,99 @@ export default function App() {
         return;
       }
 
+      if (response.status === 401) {
+        setIsTyping(false);
+        setInputValue(userMsg);
+        setMessages(prev => [
+          ...prev.slice(0, -1),
+          { role: 'bot', content: 'Your secure session expired. Please send the message again.' },
+        ]);
+        setSession(null);
+        await createSession();
+        return;
+      }
+
+      if (response.status === 409) {
+        setIsTyping(false);
+        setInputValue(userMsg);
+        setMessages(prev => [
+          ...prev.slice(0, -1),
+          { role: 'bot', content: 'Another request is still finishing. Please retry shortly.', retryText: userMsg },
+        ]);
+        return;
+      }
+
       if (!response.ok) throw new Error("Network response was not ok");
 
-      setIsTyping(false);
       setMessages(prev => [...prev, { role: 'bot', content: '' }]);
+      const streamResult = await consumeSseStream(
+        response,
+        (eventName, payload, currentResult) => {
+          if (eventName === 'token') {
+            setIsTyping(false);
+            setMessages(prev => {
+              const lastMessage = prev[prev.length - 1];
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMessage, content: currentResult.text },
+              ];
+            });
+          } else if (eventName === 'sources') {
+            setMessages(prev => {
+              const lastMessage = prev[prev.length - 1];
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMessage, sources: currentResult.sources },
+              ];
+            });
+          } else if (eventName === 'result') {
+            setMessages(prev => {
+              const lastMessage = prev[prev.length - 1];
+              return [
+                ...prev.slice(0, -1),
+                {
+                  ...lastMessage,
+                  eligibility: currentResult.eligibility,
+                  application: currentResult.application,
+                },
+              ];
+            });
+          } else if (eventName === 'error') {
+            setIsTyping(false);
+            setMessages(prev => {
+              const lastMessage = prev[prev.length - 1];
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMessage, content: payload.message || 'The request failed.', retryText: userMsg },
+              ];
+            });
+          } else if (eventName === 'done') {
+            setIsTyping(false);
+          }
+        },
+      );
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let botReply = "";
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        
-        const chunk = decoder.decode(value, { stream: true });
-        botReply += chunk;
-        
-        setMessages(prev => {
-          const newMessages = [...prev];
-          newMessages[newMessages.length - 1].content = botReply;
-          return newMessages;
-        });
+      setIsTyping(false);
+      if (!streamResult.error) {
+        pendingRequestRef.current = null;
+        speakText(streamResult.text);
       }
-      
-      speakText(botReply);
       
     } catch (error) {
       setIsTyping(false);
-      setMessages(prev => [...prev, { role: 'bot', content: "Error: Could not reach the backend server." }]);
+      setInputValue(userMsg);
+      setMessages(prev => [
+        ...prev,
+        {
+          role: 'bot',
+          content: error.name === 'AbortError' ? 'Request cancelled.' : 'Error: Could not reach the backend server.',
+          retryText: userMsg,
+        },
+      ]);
+    } finally {
+      if (chatAbortControllerRef.current === controller) {
+        chatAbortControllerRef.current = null;
+      }
     }
   };
 
@@ -253,25 +652,27 @@ export default function App() {
   };
 
   const startRecording = async () => {
-    if (cooldown > 0) return;
+    if (cooldown > 0 || !session) return;
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorderRef.current = new MediaRecorder(stream);
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
       audioChunksRef.current = []; 
 
-      mediaRecorderRef.current.ondataavailable = (event) => {
+      recorder.ondataavailable = (event) => {
         if (event.data.size > 0) audioChunksRef.current.push(event.data);
       };
 
-      mediaRecorderRef.current.onstop = async () => {
-        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/wav' });
+      recorder.onstop = async () => {
+        const audioType = recorder.mimeType || audioChunksRef.current[0]?.type || 'audio/webm';
+        const audioBlob = new Blob(audioChunksRef.current, { type: audioType });
         stream.getTracks().forEach(track => track.stop());
         await sendAudioToBackend(audioBlob);
       };
 
-      mediaRecorderRef.current.start();
+      recorder.start();
       setIsRecording(true);
     } catch (err) {
       console.error("Microphone access denied:", err);
@@ -297,15 +698,26 @@ export default function App() {
       )
     }]);
     setIsTyping(true);
+    const controller = new AbortController();
+    transcriptionAbortControllerRef.current = controller;
 
     try {
       const formData = new FormData();
-      formData.append("file", audioBlob, "user_voice.wav");
+      const audioType = audioBlob.type.split(';')[0];
+      const extensionByType = {
+        'audio/mp4': 'm4a',
+        'audio/ogg': 'ogg',
+        'audio/webm': 'webm',
+      };
+      const extension = extensionByType[audioType] || 'webm';
+      formData.append("file", audioBlob, `user_voice.${extension}`);
       formData.append("language_code", apiLanguageCode); 
 
-      const sttResponse = await fetch('http://localhost:8000/transcribe', {
+      const sttResponse = await fetch(`${API_BASE_URL}/transcribe`, {
         method: 'POST',
+        headers: { 'Authorization': `Bearer ${session.accessToken}` },
         body: formData,
+        signal: controller.signal,
       });
 
       if (sttResponse.status === 429) {
@@ -332,15 +744,29 @@ export default function App() {
       
       const transcript = sttData.transcript;
 
-      setMessages(prev => prev.slice(0, -1)); 
-      await handleSend(transcript);
+      setMessages(prev => [
+        ...prev.slice(0, -1),
+        { role: 'bot', content: 'Transcript ready. Review it below, then press send.' },
+      ]);
+      setInputValue(transcript);
+      setIsTyping(false);
 
     } catch (error) {
       setIsTyping(false);
       setMessages(prev => {
          const newMsgs = prev.slice(0, -1);
-         return [...newMsgs, { role: 'bot', content: "Sorry, I couldn't hear that clearly. Could you try speaking again?" }];
+         return [
+           ...newMsgs,
+           {
+             role: 'bot',
+             content: error.name === 'AbortError' ? 'Transcription cancelled.' : "Sorry, I couldn't hear that clearly. Could you try speaking again?",
+           },
+         ];
       });
+    } finally {
+      if (transcriptionAbortControllerRef.current === controller) {
+        transcriptionAbortControllerRef.current = null;
+      }
     }
   };
 
@@ -358,10 +784,33 @@ export default function App() {
           </div>
           
           <div className="flex items-center gap-3">
+            <label
+              className="hidden sm:flex items-center gap-2 text-xs text-gray-600"
+              title="Off keeps the chat only for short-term session recovery. On retains it for 30 days."
+            >
+              <input
+                type="checkbox"
+                checked={persistChat}
+                onChange={handlePersistenceChange}
+                disabled={messages.length > 0 || isTyping || !session}
+              />
+              Save 30 days
+            </label>
+
+            {messages.length > 0 && (
+              <button
+                onClick={handleExport}
+                className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-full transition-all"
+                title="Export this chat"
+              >
+                <Download size={18} />
+              </button>
+            )}
+
             <button 
               onClick={handleReset}
               className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-all"
-              title="Clear Chat & Reset Settings"
+              title="Delete Chat & Reset Settings"
             >
               <RefreshCw size={18} />
             </button>
@@ -418,7 +867,7 @@ export default function App() {
                     <button 
                       key={idx} 
                       onClick={() => handleSend(example)} 
-                      disabled={cooldown > 0}
+                      disabled={cooldown > 0 || !session || isTyping}
                       className="text-sm px-4 py-2.5 rounded-full border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-900 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {example}
@@ -441,6 +890,30 @@ export default function App() {
                   <div className="text-[16px] leading-relaxed whitespace-pre-wrap">
                     {msg.content}
                   </div>
+                  {msg.role === 'bot' && (
+                    <>
+                      <EligibilityAssessment assessment={msg.eligibility} />
+                      <ApplicationChecklist
+                        assistance={msg.application}
+                        disabled={isTyping || idx !== messages.length - 1}
+                        onUpdate={(itemNumber, isCompleted) => handleSend(
+                          isCompleted
+                            ? `Reopen item ${itemNumber} as pending`
+                            : `Mark item ${itemNumber} complete`,
+                        )}
+                      />
+                      <EvidenceCards sources={msg.sources} />
+                      {msg.retryText && (
+                        <button
+                          onClick={() => handleSend(msg.retryText)}
+                          disabled={isTyping || !session}
+                          className="mt-3 rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -450,10 +923,18 @@ export default function App() {
                 <div className="flex-shrink-0 mt-1 w-8 h-8 rounded-full overflow-hidden flex items-center justify-center border border-gray-100 bg-white">
                   <img src="/logo.png" alt="Prakalp Setu Logo" className="w-full h-full object-cover" />
                 </div>
-                <div className="pt-3 flex items-center gap-1.5 h-6">
-                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
-                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
-                  <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                <div className="pt-2 flex items-center gap-3 h-8">
+                  <div className="flex items-center gap-1.5">
+                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></div>
+                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></div>
+                    <div className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></div>
+                  </div>
+                  <button
+                    onClick={cancelActiveRequest}
+                    className="rounded-full border border-gray-200 px-3 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
             )}
@@ -492,22 +973,22 @@ export default function App() {
                   value={inputValue}
                   onChange={(e) => setInputValue(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  disabled={cooldown > 0}
-                  placeholder={cooldown > 0 ? `Please wait ${cooldown} seconds...` : t.placeholder}
+                  disabled={cooldown > 0 || !session || isTyping}
+                  placeholder={sessionError ? 'Could not start a secure session. Use reset to retry.' : cooldown > 0 ? `Please wait ${cooldown} seconds...` : !session ? 'Starting a secure session...' : t.placeholder}
                   className={`w-full max-h-[200px] min-h-[56px] py-4 pl-5 pr-[100px] bg-transparent border-none focus:ring-0 resize-none outline-none text-[16px] ${cooldown > 0 ? 'placeholder:text-red-400 text-red-600 cursor-not-allowed' : 'placeholder:text-gray-400'}`}
                   rows={1}
                 />
                 <div className="absolute right-2 bottom-2 flex items-center gap-1">
                   <button 
                     onClick={startRecording} 
-                    disabled={cooldown > 0}
+                    disabled={cooldown > 0 || !session || isTyping}
                     className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition-colors"
                   >
                     <Mic className="w-5 h-5" strokeWidth={2} />
                   </button>
                   <button 
                     onClick={() => handleSend(inputValue)}
-                    disabled={!inputValue.trim() || cooldown > 0}
+                    disabled={!inputValue.trim() || cooldown > 0 || !session || isTyping}
                     className="p-2 bg-black text-white rounded-full hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-400 transition-colors"
                   >
                     <ArrowUp className="w-5 h-5" strokeWidth={2.5} />
