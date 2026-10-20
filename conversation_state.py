@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import time
@@ -132,6 +133,11 @@ class SqliteDatabase:
         with self.connection(write=True) as connection:
             connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS application_secrets (
+                    name TEXT PRIMARY KEY,
+                    value BLOB NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS checkpoints (
                     thread_id TEXT NOT NULL,
                     checkpoint_ns TEXT NOT NULL,
@@ -237,6 +243,22 @@ class SqliteDatabase:
                 connection.execute(
                     "ALTER TABLE conversation_turns ADD COLUMN result_json TEXT NOT NULL DEFAULT '{}'"
                 )
+
+    def session_signing_key(self) -> bytes:
+        """Keep the development signing key stable across server restarts."""
+
+        with self.connection(write=True) as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO application_secrets (name, value) VALUES (?, ?)",
+                ("development_session_signing_key", secrets.token_bytes(32)),
+            )
+            row = connection.execute(
+                "SELECT value FROM application_secrets WHERE name = ?",
+                ("development_session_signing_key",),
+            ).fetchone()
+        if row is None or len(bytes(row["value"])) < 32:
+            raise RuntimeError("Stored session signing key is invalid")
+        return bytes(row["value"])
 
     def close(self) -> None:
         if self._keeper is not None:
@@ -829,17 +851,20 @@ class ConversationStore:
                 (conversation_id, request_id, run_id),
             )
 
-    def list_turns(self, conversation_id: str, owner_id: str) -> tuple[StoredTurn, ...]:
+    def list_turns(
+        self, conversation_id: str, owner_id: str, *, limit: int | None = None,
+    ) -> tuple[StoredTurn, ...]:
         self.authorize(conversation_id, owner_id)
+        if limit is not None and not 1 <= limit <= 1000:
+            raise ValueError("history limit must be between 1 and 1000")
         with self._database.connection() as connection:
             rows = connection.execute(
-                """
-                SELECT * FROM conversation_turns
-                WHERE conversation_id = ?
-                ORDER BY sequence_number
-                """,
-                (conversation_id,),
+                "SELECT * FROM conversation_turns WHERE conversation_id = ? "
+                + ("ORDER BY sequence_number" if limit is None else "ORDER BY sequence_number DESC LIMIT ?"),
+                (conversation_id,) if limit is None else (conversation_id, limit),
             ).fetchall()
+        if limit is not None:
+            rows.reverse()
         return tuple(self._stored_turn(row) for row in rows)
 
     @staticmethod
@@ -932,11 +957,11 @@ class ConversationStore:
         self,
         conversation_id: str,
         owner_id: str,
+        *,
+        limit: int | None = None,
     ) -> tuple[StoredTurn, ...]:
         return await anyio.to_thread.run_sync(
-            self.list_turns,
-            conversation_id,
-            owner_id,
+            partial(self.list_turns, conversation_id, owner_id, limit=limit),
         )
 
     async def adelete_conversation(

@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 
 TOKEN_VERSION = "v1"
+RESUME_TOKEN_VERSION = "resume-v1"
 DEFAULT_SESSION_TTL_SECONDS = 60 * 60 * 8
 MIN_SESSION_TTL_SECONDS = 60
 MAX_SESSION_TTL_SECONDS = 60 * 60 * 24 * 30
@@ -102,6 +103,8 @@ class SessionSigner:
     def from_environment(
         cls,
         environment: Mapping[str, str] | None = None,
+        *,
+        development_key_factory: Callable[[], bytes] | None = None,
     ) -> SessionSigner:
         values = os.environ if environment is None else environment
         configured_key = values.get("SESSION_SIGNING_KEY")
@@ -115,8 +118,8 @@ class SessionSigner:
                 raise RuntimeError(
                     "SESSION_SIGNING_KEY is required when APP_ENV is production"
                 )
-            signing_key = secrets.token_bytes(32)
-            persistent_key = False
+            signing_key = development_key_factory() if development_key_factory else secrets.token_bytes(32)
+            persistent_key = development_key_factory is not None
 
         return cls(
             signing_key,
@@ -125,12 +128,39 @@ class SessionSigner:
         )
 
     def issue(self) -> IssuedSession:
-        now = int(self._clock())
-        identity = SessionIdentity(
+        return self._issue(
             owner_id=secrets.token_urlsafe(32),
             conversation_id=secrets.token_urlsafe(32),
+            expires_at=int(self._clock()) + self._ttl_seconds,
+        )
+
+    def renew(self, identity: SessionIdentity, *, not_after: float) -> IssuedSession:
+        return self._issue(
+            owner_id=identity.owner_id,
+            conversation_id=identity.conversation_id,
+            expires_at=min(int(self._clock()) + self._ttl_seconds, int(not_after)),
+        )
+
+    def issue_resume(self, identity: SessionIdentity, *, expires_at: float) -> IssuedSession:
+        return self._issue(
+            owner_id=identity.owner_id,
+            conversation_id=identity.conversation_id,
+            expires_at=int(expires_at),
+            token_version=RESUME_TOKEN_VERSION,
+        )
+
+    def _issue(
+        self, *, owner_id: str, conversation_id: str, expires_at: int,
+        token_version: str = TOKEN_VERSION,
+    ) -> IssuedSession:
+        now = int(self._clock())
+        if expires_at <= now:
+            raise SessionAuthenticationError("session has expired")
+        identity = SessionIdentity(
+            owner_id=owner_id,
+            conversation_id=conversation_id,
             issued_at=now,
-            expires_at=now + self._ttl_seconds,
+            expires_at=expires_at,
         )
         payload = {
             "conversation_id": identity.conversation_id,
@@ -141,22 +171,30 @@ class SessionSigner:
         encoded_payload = _base64url_encode(
             json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
         )
-        signed_value = f"{TOKEN_VERSION}.{encoded_payload}".encode("ascii")
+        signed_value = f"{token_version}.{encoded_payload}".encode("ascii")
         signature = hmac.new(
             self._signing_key,
             signed_value,
             hashlib.sha256,
         ).digest()
-        token = f"{TOKEN_VERSION}.{encoded_payload}.{_base64url_encode(signature)}"
+        token = f"{token_version}.{encoded_payload}.{_base64url_encode(signature)}"
         return IssuedSession(identity=identity, token=token)
 
     def verify(self, token: str) -> SessionIdentity:
+        return self._verify(token, token_version=TOKEN_VERSION)
+
+    def verify_resume(self, token: str) -> SessionIdentity:
+        return self._verify(token, token_version=RESUME_TOKEN_VERSION)
+
+    def _verify(self, token: str, *, token_version: str) -> SessionIdentity:
+        if not isinstance(token, str) or not token.isascii() or len(token) > 2048:
+            raise SessionAuthenticationError("invalid session token")
         try:
             version, encoded_payload, encoded_signature = token.split(".")
         except ValueError as exc:
             raise SessionAuthenticationError("invalid session token") from exc
 
-        if version != TOKEN_VERSION:
+        if version != token_version:
             raise SessionAuthenticationError("invalid session token")
 
         signed_value = f"{version}.{encoded_payload}".encode("ascii")
@@ -223,7 +261,7 @@ class SessionSigner:
         identity: SessionIdentity,
         conversation_id: str,
     ) -> None:
-        if not hmac.compare_digest(identity.conversation_id, conversation_id):
+        if not _OPAQUE_ID_PATTERN.fullmatch(conversation_id) or not hmac.compare_digest(identity.conversation_id, conversation_id):
             raise SessionAuthenticationError("conversation access denied")
 
 

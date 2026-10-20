@@ -80,6 +80,28 @@ def rejected_response() -> SearchResponse:
 
 
 class BoundedOrchestratorTests(unittest.TestCase):
+    def test_request_replay_replaces_checkpoint_messages_instead_of_duplicating(self) -> None:
+        database = SqliteDatabase.in_memory()
+        self.addCleanup(database.close)
+        search = FakeSearchService(accepted_response())
+        orchestrator = BoundedOrchestrator(FakeModel(), search, checkpointer=SqliteCheckpointSaver(database))
+        config = {"configurable": {"thread_id": "retry-memory"}}
+
+        async def scenario():
+            for run_id in ("first-attempt", "retried-attempt"):
+                result = await orchestrator.graph.ainvoke(orchestrator.initial_state(
+                    message="Which schemes am I eligible for?", locale=SupportedLocale.ENGLISH,
+                    run_id=run_id, request_id="same-request",
+                ), config=config)
+            return result
+
+        result = asyncio.run(scenario())
+        self.assertEqual(len(result["messages"]), 2)
+        self.assertEqual(result["messages"][0].id, "user:same-request")
+        self.assertEqual(result["messages"][1].id, "assistant:same-request")
+        self.assertEqual(result["missing_fact"], "state")
+        self.assertEqual(search.calls, [])
+
     def test_bounded_evidence_remains_valid_json(self) -> None:
         encoded = _bounded_evidence_json(
             [{"scheme_id": "one", "supporting_text": "x" * 50_000}]

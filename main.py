@@ -76,11 +76,14 @@ load_dotenv()
 logger = logging.getLogger("prakalp_setu")
 provider_io_settings = ProviderIOSettings.from_environment()
 privacy_settings = PrivacySettings.from_environment()
-session_signer = SessionSigner.from_environment()
-if not session_signer.persistent_key:
-    logger.warning(
-        "SESSION_SIGNING_KEY is not configured; sessions will expire on server restart"
-    )
+project_root = Path(__file__).resolve().parent
+conversation_database_path = Path(os.getenv("CONVERSATION_DB_PATH", "data/prakalp_setu.sqlite3"))
+if not conversation_database_path.is_absolute():
+    conversation_database_path = project_root / conversation_database_path
+state_database = SqliteDatabase.from_path(conversation_database_path)
+session_signer = SessionSigner.from_environment(
+    development_key_factory=state_database.session_signing_key,
+)
 
 
 @asynccontextmanager
@@ -107,7 +110,7 @@ async def custom_rate_limit_handler(request: Request, exc: RateLimitExceeded):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(configured_cors_origins()),
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
@@ -147,8 +150,6 @@ def save_chat_to_firebase(
         return False
 
 # 4. Connect the Vector Database
-project_root = Path(__file__).resolve().parent
-state_database = SqliteDatabase.from_path(project_root / "data" / "prakalp_setu.sqlite3")
 conversation_store = ConversationStore(
     state_database,
     run_lease_seconds=provider_io_settings.chat_run_timeout_seconds + 30,
@@ -260,7 +261,6 @@ async def create_anonymous_session(
     request: Request,
     response: Response,
 ) -> AnonymousSessionResponse:
-    del request
     await conversation_store.apurge_expired()
     issued_session = session_signer.issue()
     now = datetime.now(timezone.utc).timestamp()
@@ -286,6 +286,18 @@ async def create_anonymous_session(
         data_expires_at,
     )
     response.headers["Cache-Control"] = "no-store"
+    resume_session = session_signer.issue_resume(
+        issued_session.identity, expires_at=data_expires_at,
+    )
+    response.set_cookie(
+        key="prakalp_resume",
+        value=resume_session.token,
+        httponly=True,
+        secure=request.url.scheme == "https" or os.getenv("APP_ENV", "").lower() in {"prod", "production"},
+        samesite="lax",
+        path=f"/sessions/{issued_session.identity.conversation_id}/resume",
+        max_age=int(data_expires_at - now) if body.storage_consent == StorageConsent.PERSISTENT else None,
+    )
     return AnonymousSessionResponse(
         conversation_id=issued_session.identity.conversation_id,
         access_token=issued_session.token,
@@ -295,6 +307,59 @@ async def create_anonymous_session(
         ),
         storage_consent=body.storage_consent,
         data_expires_at=datetime.fromtimestamp(data_expires_at, tz=timezone.utc),
+    )
+
+
+@app.post("/sessions/{conversation_id}/resume", response_model=AnonymousSessionResponse)
+@limiter.limit("30/minute")
+async def resume_anonymous_session(
+    conversation_id: str, request: Request, response: Response,
+) -> AnonymousSessionResponse:
+    origin = request.headers.get("Origin")
+    if origin and origin not in configured_cors_origins():
+        raise HTTPException(status_code=403, detail="This origin cannot resume sessions.")
+    try:
+        identity = session_signer.verify_resume(request.cookies.get("prakalp_resume", ""))
+        await authorize_conversation(identity, conversation_id)
+    except SessionAuthenticationError as exc:
+        raise HTTPException(status_code=401, detail="The saved session cannot be resumed.") from exc
+    privacy = await conversation_store.aget_privacy(conversation_id, identity.owner_id)
+    issued_session = session_signer.renew(identity, not_after=privacy.expires_at)
+    response.headers["Cache-Control"] = "no-store"
+    return AnonymousSessionResponse(
+        conversation_id=conversation_id,
+        access_token=issued_session.token,
+        expires_at=datetime.fromtimestamp(issued_session.identity.expires_at, tz=timezone.utc),
+        storage_consent=StorageConsent(privacy.storage_mode),
+        data_expires_at=datetime.fromtimestamp(privacy.expires_at, tz=timezone.utc),
+    )
+
+
+@app.get("/conversations/{conversation_id}")
+@limiter.limit("30/minute")
+async def restore_conversation(
+    conversation_id: str, request: Request, identity: SessionDependency,
+):
+    del request
+    await authorize_conversation(identity, conversation_id)
+    turns = await conversation_store.alist_turns(conversation_id, identity.owner_id, limit=100)
+    return JSONResponse(
+        content={
+            "conversation_id": conversation_id,
+            "turns": [
+                {
+                    "request_id": turn.request_id,
+                    "locale": turn.locale,
+                    "user_message": turn.user_message,
+                    "assistant_message": turn.assistant_message,
+                    "status": turn.status,
+                    "sources": list(turn.sources),
+                    "result": turn.result,
+                }
+                for turn in turns
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
     )
 
 # 9. The STREAMING Chat Endpoint (Rate limited to 5 requests per minute)
@@ -376,6 +441,7 @@ async def chat_endpoint(
                         message=safe_message,
                         locale=body.locale,
                         run_id=run_id,
+                        request_id=body.request_id,
                     ),
                     config=config,
                 )

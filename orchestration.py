@@ -55,6 +55,7 @@ class OrchestrationState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     locale: str
     run_id: str
+    request_id: str
     intent: Intent
     retrieval_query: str
     evidence: list[dict[str, object]]
@@ -451,11 +452,14 @@ class BoundedOrchestrator:
         message: str,
         locale: SupportedLocale,
         run_id: str,
+        request_id: str | None = None,
     ) -> OrchestrationState:
+        stable_request_id = request_id or run_id
         return OrchestrationState(
-            messages=[HumanMessage(content=message)],
+            messages=[HumanMessage(content=message, id=f"user:{stable_request_id}")],
             locale=locale.value,
             run_id=run_id,
+            request_id=stable_request_id,
             steps_remaining=self._budgets.steps,
             tool_calls_remaining=self._budgets.tool_calls,
             budget_exhausted=False,
@@ -804,7 +808,7 @@ class BoundedOrchestrator:
                 )
             )
         return OrchestrationState(
-            messages=[AIMessage(content=question)],
+            messages=[AIMessage(content=question, id=f"assistant:{state['request_id']}")],
             response_text=question,
             steps_remaining=remaining,
             budget_exhausted=False,
@@ -946,7 +950,7 @@ class BoundedOrchestrator:
                 )
             )
         return OrchestrationState(
-            messages=[AIMessage(content=response_text)],
+            messages=[AIMessage(content=response_text, id=f"assistant:{state['request_id']}")],
             response_text=response_text,
             pending_follow_up=state.get("intent") if "?" in response_text else None,
             steps_remaining=remaining,
@@ -969,7 +973,7 @@ class BoundedOrchestrator:
             response_text = _NO_MATCH_RESPONSES[locale]
             outcome = "no_reliable_evidence"
         return OrchestrationState(
-            messages=[AIMessage(content=response_text)],
+            messages=[AIMessage(content=response_text, id=f"assistant:{state['request_id']}")],
             response_text=response_text,
             evidence=[],
             eligibility_assessment={},

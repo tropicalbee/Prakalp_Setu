@@ -39,6 +39,28 @@ class ConversationStoreTests(unittest.TestCase):
         recreated_store = ConversationStore(self.database)
         recreated_store.authorize("conversation-1", "owner-1")
 
+    def test_development_signing_key_is_generated_once_in_the_database(self) -> None:
+        key = self.database.session_signing_key()
+        self.assertEqual(len(key), 32)
+        self.assertEqual(self.database.session_signing_key(), key)
+
+    def test_recent_history_is_bounded_and_owner_authorized(self) -> None:
+        for index in range(3):
+            started = self.store.start_turn(
+                conversation_id="conversation-1", owner_id="owner-1",
+                request_id=f"history-{index}", run_id=f"history-{index}",
+                locale="en-IN", user_message=f"Message {index}",
+            )
+            self.store.complete_turn(
+                conversation_id="conversation-1", owner_id="owner-1",
+                request_id=started.turn.request_id, run_id=started.turn.run_id,
+                assistant_message=f"Response {index}", sources=(),
+            )
+        recent = self.store.list_turns("conversation-1", "owner-1", limit=2)
+        self.assertEqual([turn.sequence for turn in recent], [2, 3])
+        with self.assertRaises(ConversationAuthorizationError):
+            self.store.list_turns("conversation-1", "owner-2", limit=2)
+
     def test_turns_are_ordered_and_completed_requests_are_idempotent(self) -> None:
         first = self.store.start_turn(
             conversation_id="conversation-1",

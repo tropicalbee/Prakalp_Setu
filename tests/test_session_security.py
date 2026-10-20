@@ -39,6 +39,12 @@ class SessionSignerTests(unittest.TestCase):
         with self.assertRaises(SessionAuthenticationError):
             self.signer.verify(tampered)
 
+    def test_malformed_resume_credentials_fail_as_authentication_errors(self) -> None:
+        for token in ("resume-v1.বাংলা.value", "x" * 2049, "invalid"):
+            with self.subTest(token_length=len(token)):
+                with self.assertRaises(SessionAuthenticationError):
+                    self.signer.verify_resume(token)
+
     def test_token_signed_by_another_server_is_rejected(self) -> None:
         issued = self.signer.issue()
         another_signer = SessionSigner(
@@ -97,6 +103,39 @@ class SessionSignerTests(unittest.TestCase):
     def test_short_configured_signing_key_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "at least 32 bytes"):
             SessionSigner.from_environment({"SESSION_SIGNING_KEY": "too-short"})
+
+    def test_resume_survives_access_expiry_but_cannot_authorize_chat(self) -> None:
+        issued = self.signer.issue()
+        resume = self.signer.issue_resume(issued.identity, expires_at=self.now + 3600)
+        with self.assertRaises(SessionAuthenticationError):
+            self.signer.verify(resume.token)
+        with self.assertRaises(SessionAuthenticationError):
+            self.signer.verify_resume(issued.token)
+
+        self.now += 301
+        with self.assertRaises(SessionAuthenticationError):
+            self.signer.verify(issued.token)
+        identity = self.signer.verify_resume(resume.token)
+        renewed = self.signer.renew(identity, not_after=resume.identity.expires_at)
+        self.assertEqual(renewed.identity.owner_id, issued.identity.owner_id)
+        self.assertEqual(renewed.identity.conversation_id, issued.identity.conversation_id)
+        self.assertEqual(self.signer.verify(renewed.token), renewed.identity)
+
+    def test_resume_and_renewal_never_extend_conversation_retention(self) -> None:
+        issued = self.signer.issue()
+        resume = self.signer.issue_resume(issued.identity, expires_at=self.now + 100)
+        renewed = self.signer.renew(issued.identity, not_after=self.now + 100)
+        self.assertEqual(renewed.identity.expires_at, self.now + 100)
+        self.now += 100
+        with self.assertRaises(SessionAuthenticationError):
+            self.signer.verify_resume(resume.token)
+
+    def test_development_key_factory_restores_the_same_signer(self) -> None:
+        first = SessionSigner.from_environment({}, development_key_factory=lambda: b"p" * 32)
+        second = SessionSigner.from_environment({}, development_key_factory=lambda: b"p" * 32)
+        self.assertTrue(first.persistent_key)
+        issued = first.issue()
+        self.assertEqual(second.verify(issued.token), issued.identity)
 
 
 class CorsConfigurationTests(unittest.TestCase):
