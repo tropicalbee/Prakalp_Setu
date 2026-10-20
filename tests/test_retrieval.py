@@ -139,6 +139,25 @@ class SchemeSearchServiceTests(unittest.TestCase):
         self.assertEqual(response.evidence[0].section, "eligibility")
         self.assertIn("annual family income", response.evidence[0].supporting_text)
 
+    def test_topic_filter_excludes_unrelated_candidates_before_ranking(self) -> None:
+        business = record_fixture(
+            scheme_id="textile-1", slug="textile-incentive", name="West Bengal Textile Incentive",
+            states=["West Bengal"], categories=["Business & Entrepreneurship"],
+            description="Textile incentives for West Bengal enterprises.",
+        )
+        service = SchemeSearchService(
+            [*self.chunks, *build_chunks((business,))],
+            min_confidence=0.15,
+        )
+
+        result = service.search(
+            "student education scholarship West Bengal eligibility",
+            filters=SearchFilters(states=("West Bengal",), topic_terms=("education", "student", "scholarship")),
+        )
+
+        self.assertFalse(result.rejected)
+        self.assertEqual({item.scheme_id for item in result.evidence}, {"scholarship-1"})
+
     def test_state_and_category_filters_are_applied_before_results(self) -> None:
         response = self.service.search(
             "rural housing assistance",

@@ -2,10 +2,11 @@ import asyncio
 import json
 import unittest
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from api_contracts import SupportedLocale
 from conversation_state import SqliteCheckpointSaver, SqliteDatabase
+from eligibility import extract_profile_facts
 from orchestration import (
     MAX_EVIDENCE_CHARS,
     BoundedOrchestrator,
@@ -13,7 +14,7 @@ from orchestration import (
     _bounded_evidence_json,
     _bounded_workflow_json,
 )
-from retrieval import RetrievalEvidence, SearchResponse
+from retrieval import RetrievalEvidence, SearchFilters, SearchResponse
 
 
 def evidence_fixture() -> RetrievalEvidence:
@@ -38,9 +39,11 @@ class FakeSearchService:
     def __init__(self, response: SearchResponse) -> None:
         self.response = response
         self.calls: list[str] = []
+        self.filters: list[SearchFilters | None] = []
 
-    def search(self, query: str) -> SearchResponse:
+    def search(self, query: str, *, filters: SearchFilters | None = None) -> SearchResponse:
         self.calls.append(query)
+        self.filters.append(filters)
         return self.response
 
 
@@ -163,9 +166,17 @@ class BoundedOrchestratorTests(unittest.TestCase):
                 ),
                 config=config,
             )
-            return first, second
+            third = await orchestrator.graph.ainvoke(
+                orchestrator.initial_state(
+                    message="21",
+                    locale=SupportedLocale.ENGLISH,
+                    run_id="run-discovery-age",
+                ),
+                config=config,
+            )
+            return first, second, third
 
-        first, second = asyncio.run(scenario())
+        first, second, third = asyncio.run(scenario())
 
         self.assertEqual(first["intent"], "scheme_discovery")
         self.assertEqual(first["missing_fact"], "state")
@@ -173,13 +184,211 @@ class BoundedOrchestratorTests(unittest.TestCase):
             first["response_text"],
             "Which state or union territory do you live in?",
         )
-        self.assertEqual(search.calls, ["Are there government welfare schemes for students? Madhya Pradesh"])
+        self.assertEqual(second["missing_fact"], "age_years")
+        self.assertEqual(search.calls, ["Are there government welfare schemes for students? education Madhya Pradesh"])
+        self.assertEqual(search.filters[0].states, ("Madhya Pradesh",))
+        self.assertIn("education", search.filters[0].topic_terms)
         self.assertEqual(len(model.calls), 1)
         self.assertEqual(second["profile_facts"][0]["value"], "Madhya Pradesh")
+        self.assertEqual(third["profile_facts"][0]["value"], 21)
         self.assertEqual(
             [trace["node"] for trace in first["trace"]],
             ["route", "ask"],
         )
+
+    def test_banglish_intake_does_not_recommend_schemes_from_residence_alone(self) -> None:
+        model = FakeModel()
+        search = FakeSearchService(accepted_response())
+        database = SqliteDatabase.in_memory()
+        self.addCleanup(database.close)
+        orchestrator = BoundedOrchestrator(model, search, checkpointer=SqliteCheckpointSaver(database))
+        config = {"configurable": {"thread_id": "banglish-intake"}}
+
+        async def scenario():
+            results = []
+            for index, message in enumerate((
+                "ami ki ki government scheme er jonno eligible?",
+                "ami west bengal theke bolchi",
+                "yes",
+                "ami student",
+                "amar boyosh 21",
+            )):
+                results.append(await orchestrator.graph.ainvoke(
+                    orchestrator.initial_state(message=message, locale=SupportedLocale.BENGALI, run_id=f"banglish-{index}"),
+                    config=config,
+                ))
+                if index < 4:
+                    self.assertEqual(search.calls, [])
+                    self.assertEqual(model.calls, [])
+                    self.assertEqual(results[-1]["response_text"].count("?"), 1)
+            return results
+
+        first, second, confirmation, student, final = asyncio.run(scenario())
+
+        self.assertEqual(first["missing_fact"], "state")
+        self.assertTrue(second["awaiting_support_need"])
+        self.assertEqual(second["response_text"], confirmation["response_text"])
+        self.assertEqual(student["missing_fact"], "age_years")
+        self.assertEqual(final["discovery_topic"], "education")
+        self.assertEqual(search.filters[0].states, ("West Bengal",))
+        self.assertIn("education", search.filters[0].topic_terms)
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("Explicit profile facts", model.calls[0][1].content)
+        self.assertIn('"value": 21', model.calls[0][1].content)
+
+    def test_confirmation_continues_the_preceding_question_and_search_topic(self) -> None:
+        for reply in ("yes", "yes please", "হ্যাঁ", "hya", "हाँ"):
+            with self.subTest(reply=reply):
+                model = FakeModel("This scholarship covers tuition. Would you like more details?")
+                search = FakeSearchService(accepted_response())
+                database = SqliteDatabase.in_memory()
+                self.addCleanup(database.close)
+                orchestrator = BoundedOrchestrator(model, search, checkpointer=SqliteCheckpointSaver(database))
+                config = {"configurable": {"thread_id": f"confirmation-{reply}"}}
+
+                async def scenario():
+                    await orchestrator.graph.ainvoke(
+                        orchestrator.initial_state(message="Explain this scholarship", locale=SupportedLocale.ENGLISH, run_id="offer"), config=config,
+                    )
+                    return await orchestrator.graph.ainvoke(
+                        orchestrator.initial_state(message=reply, locale=SupportedLocale.ENGLISH, run_id="accept"), config=config,
+                    )
+
+                result = asyncio.run(scenario())
+                self.assertEqual(result["intent"], "scheme_explanation")
+                self.assertEqual(search.calls, ["Explain this scholarship"] * 2)
+                self.assertEqual(len(model.calls), 2)
+
+    def test_yes_to_a_profile_question_records_the_fact_before_follow_up_routing(self) -> None:
+        model = FakeModel()
+        response = accepted_response()
+        search = FakeSearchService(SearchResponse(**{
+            **response.__dict__,
+            "evidence": (RetrievalEvidence(**{
+                **evidence_fixture().__dict__,
+                "supporting_text": "The applicant must be a student.",
+            }),),
+        }))
+        database = SqliteDatabase.in_memory()
+        self.addCleanup(database.close)
+        orchestrator = BoundedOrchestrator(model, search, checkpointer=SqliteCheckpointSaver(database))
+        config = {"configurable": {"thread_id": "boolean-answer"}}
+
+        async def scenario():
+            first = await orchestrator.graph.ainvoke(orchestrator.initial_state(
+                message="Am I eligible for this scholarship?", locale=SupportedLocale.ENGLISH, run_id="student-question",
+            ), config=config)
+            self.assertEqual(first["missing_fact"], "is_student")
+            return await orchestrator.graph.ainvoke(orchestrator.initial_state(
+                message="hya", locale=SupportedLocale.BENGALI, run_id="student-answer",
+            ), config=config)
+
+        result = asyncio.run(scenario())
+
+        self.assertEqual(result["eligibility_assessment"]["level"], "likely")
+        self.assertEqual(result["profile_facts"][0]["value"], True)
+        self.assertEqual(len(model.calls), 1)
+
+    def test_older_checkpoint_confirmation_recovers_unfinished_general_intake(self) -> None:
+        model = FakeModel()
+        search = FakeSearchService(accepted_response())
+        orchestrator = BoundedOrchestrator(model, search)
+        state = orchestrator.initial_state(message="yes", locale=SupportedLocale.ENGLISH, run_id="legacy")
+        state.update(
+            messages=[
+                HumanMessage(content="ami ki ki government scheme er jonno eligible?"),
+                AIMessage(content="Which state do you live in?"),
+                HumanMessage(content="ami west bengal theke bolchi"),
+                AIMessage(content="Would you like more details on how to check eligibility?"),
+                HumanMessage(content="yes"),
+            ],
+            intent="eligibility_navigation",
+            profile_facts=[fact.to_dict() for fact in extract_profile_facts(["West Bengal"], run_id="previous", pending_fact="state")],
+        )
+
+        result = asyncio.run(orchestrator.graph.ainvoke(state))
+
+        self.assertEqual(result["intent"], "scheme_discovery")
+        self.assertTrue(result["awaiting_support_need"])
+        self.assertEqual(search.calls, [])
+        self.assertEqual(model.calls, [])
+
+    def test_explicit_scheme_question_can_interrupt_intake_and_keep_its_follow_up(self) -> None:
+        search = FakeSearchService(accepted_response())
+        model = FakeModel("The scholarship covers tuition. Would you like the details?")
+        database = SqliteDatabase.in_memory()
+        self.addCleanup(database.close)
+        orchestrator = BoundedOrchestrator(model, search, checkpointer=SqliteCheckpointSaver(database))
+        config = {"configurable": {"thread_id": "intake-topic-change"}}
+
+        async def scenario():
+            for index, message in enumerate(("Which schemes am I eligible for?", "Explain student scholarship eligibility", "yes")):
+                result = await orchestrator.graph.ainvoke(orchestrator.initial_state(
+                    message=message, locale=SupportedLocale.ENGLISH, run_id=str(index),
+                ), config=config)
+            return result
+
+        result = asyncio.run(scenario())
+
+        self.assertEqual(result["intent"], "eligibility_navigation")
+        self.assertFalse(result["discovery_active"])
+        self.assertEqual(search.calls, ["Explain student scholarship eligibility"] * 2)
+        self.assertEqual(len(model.calls), 2)
+
+    def test_discovery_discards_business_results_for_an_education_request(self) -> None:
+        model = FakeModel()
+        business = RetrievalEvidence(**{
+            **evidence_fixture().__dict__,
+            "scheme_id": "textile-1",
+            "scheme_name": "West Bengal Textile Incentive Scheme",
+            "categories": ("Business & Entrepreneurship",),
+        })
+        for evidence in ((business,), (business, evidence_fixture())):
+            with self.subTest(evidence_count=len(evidence)):
+                search = FakeSearchService(SearchResponse(**{**accepted_response().__dict__, "evidence": evidence}))
+                orchestrator = BoundedOrchestrator(model, search)
+                result = asyncio.run(orchestrator.graph.ainvoke(orchestrator.initial_state(
+                    message="I am 21 years old. I live in West Bengal. Which schemes support students?",
+                    locale=SupportedLocale.ENGLISH,
+                    run_id="relevance",
+                )))
+                self.assertNotIn("textile-1", [item["scheme_id"] for item in result["evidence"]])
+                if len(evidence) == 1:
+                    self.assertEqual(model.calls, [])
+                    self.assertEqual(result["trace"][-1]["outcome"], "no_reliable_evidence")
+                else:
+                    self.assertEqual(result["evidence"][0]["scheme_id"], "scholarship-1")
+
+    def test_support_intake_is_localized_and_accepts_suggested_categories(self) -> None:
+        categories = {
+            SupportedLocale.ENGLISH: "education", SupportedLocale.HINDI: "पढ़ाई",
+            SupportedLocale.BENGALI: "পড়াশোনা", SupportedLocale.TAMIL: "கல்வி",
+            SupportedLocale.TELUGU: "విద్య", SupportedLocale.MARATHI: "शिक्षण",
+            SupportedLocale.GUJARATI: "શિક્ષણ", SupportedLocale.MALAYALAM: "വിദ്യാഭ്യാസം",
+            SupportedLocale.PUNJABI: "ਪੜ੍ਹਾਈ", SupportedLocale.ODIA: "ଶିକ୍ଷା",
+            SupportedLocale.ASSAMESE: "পঢ়া-শুনা",
+        }
+        for locale, category in categories.items():
+            with self.subTest(locale=locale):
+                search = FakeSearchService(accepted_response())
+                database = SqliteDatabase.in_memory()
+                self.addCleanup(database.close)
+                orchestrator = BoundedOrchestrator(FakeModel(), search, checkpointer=SqliteCheckpointSaver(database))
+                config = {"configurable": {"thread_id": locale.value}}
+
+                async def scenario():
+                    result = None
+                    for index, message in enumerate(("Which schemes am I eligible for?", "West Bengal", category)):
+                        result = await orchestrator.graph.ainvoke(orchestrator.initial_state(
+                            message=message, locale=locale, run_id=str(index),
+                        ), config=config)
+                        self.assertEqual(result["response_text"].count("?"), 1)
+                    return result
+
+                result = asyncio.run(scenario())
+                self.assertEqual(result["discovery_topic"], "education")
+                self.assertEqual(result["missing_fact"], "age_years")
+                self.assertEqual(search.calls, [])
 
     def test_out_of_scope_request_uses_deterministic_fallback(self) -> None:
         model = FakeModel()

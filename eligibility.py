@@ -158,6 +158,8 @@ _YES_ANSWERS = frozenset(
         "true",
         "haan",
         "ha",
+        "hya",
+        "hyan",
         "हाँ",
         "হ্যাঁ",
         "ஆம்",
@@ -176,6 +178,7 @@ _NO_ANSWERS = frozenset(
         "n",
         "false",
         "nahi",
+        "na",
         "नहीं",
         "না",
         "இல்லை",
@@ -192,6 +195,8 @@ _AUDIENCE_PATTERNS: Mapping[FactKey, tuple[re.Pattern[str], ...]] = {
     "is_student": (
         re.compile(r"\b(?:i am|i'm|applicant is)\s+(?:a\s+)?student\b", re.I),
         re.compile(r"\bmy occupation is\s+student\b", re.I),
+        re.compile(r"\bami\s+(?:ekjon\s+)?(?:student|chhatro|chatro|chhatri)\b", re.I),
+        re.compile(r"আমি\s+(?:একজন\s+)?(?:ছাত্র|ছাত্রী|শিক্ষার্থী)", re.I),
     ),
     "is_farmer": (
         re.compile(r"\b(?:i am|i'm|applicant is)\s+(?:a\s+)?farmer\b", re.I),
@@ -206,7 +211,11 @@ _AUDIENCE_PATTERNS: Mapping[FactKey, tuple[re.Pattern[str], ...]] = {
     ),
 }
 _NEGATIVE_AUDIENCE_PATTERNS: Mapping[FactKey, tuple[re.Pattern[str], ...]] = {
-    "is_student": (re.compile(r"\bi am not (?:a )?student\b", re.I),),
+    "is_student": (
+        re.compile(r"\bi am not (?:a )?student\b", re.I),
+        re.compile(r"\bami\s+(?:ekjon\s+)?(?:student|chhatro|chatro|chhatri)\s+(?:noi|noy|na)\b", re.I),
+        re.compile(r"আমি\s+(?:একজন\s+)?(?:ছাত্রী|ছাত্র|শিক্ষার্থী)\s+(?:নই|নয়|না)", re.I),
+    ),
     "is_farmer": (re.compile(r"\bi am not (?:a )?farmer\b", re.I),),
     "is_woman": (re.compile(r"\bi am not (?:a )?(?:woman|female)\b", re.I),),
     "has_disability": (
@@ -417,7 +426,7 @@ def extract_profile_facts(
         direct = pending_fact is not None and message_index == len(messages) - 1
 
         age_match = re.search(
-            r"\b(?:i am|i'm|my age is|age)\s*(\d{1,3})(?:\s*years?(?:\s*old)?)?\b",
+            r"\b(?:i am|i'm|my age is|age|amar boyosh|amar boyos|আমার বয়স|আমার বয়স)\s*(\d{1,3})(?:\s*years?(?:\s*old)?)?\b",
             normalized,
             re.I,
         )
@@ -468,11 +477,11 @@ def extract_profile_facts(
                 record("disability_percentage", percentage, message_index, direct=direct)
                 record("has_disability", percentage > 0, message_index, direct=direct)
 
-        for key, patterns in _NEGATIVE_AUDIENCE_PATTERNS.items():
-            if any(pattern.search(normalized) for pattern in patterns):
-                record(key, False, message_index, direct=direct)
         for key, patterns in _AUDIENCE_PATTERNS.items():
-            if any(pattern.search(normalized) for pattern in patterns):
+            negative_patterns = _NEGATIVE_AUDIENCE_PATTERNS.get(key, ())
+            if any(pattern.search(normalized) for pattern in negative_patterns):
+                record(key, False, message_index, direct=direct)
+            elif any(pattern.search(normalized) for pattern in patterns):
                 record(key, True, message_index, direct=direct)
 
         if direct and pending_fact in _AUDIENCE_PATTERNS:
@@ -779,7 +788,10 @@ def assess_eligibility(
         level: AssessmentLevel = "unlikely"
     elif statuses and all(status == "met" for status in statuses):
         level = "likely"
-    elif "met" in statuses and "unknown" in statuses:
+    elif "unknown" in statuses and any(
+        criterion.status == "met" and criterion.fact_key != "state"
+        for criterion in criteria
+    ):
         level = "possible"
     else:
         level = "unknown"

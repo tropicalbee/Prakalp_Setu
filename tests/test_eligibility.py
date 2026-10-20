@@ -23,6 +23,14 @@ def evidence(
 
 
 class ProfileFactTests(unittest.TestCase):
+    def test_bengali_and_banglish_student_negations_are_preserved(self) -> None:
+        for message in ("ami student noi", "আমি ছাত্রী নই"):
+            with self.subTest(message=message):
+                facts = extract_profile_facts([message], run_id="student-negation")
+                self.assertEqual(len(facts), 1)
+                self.assertFalse(facts[0].value)
+                self.assertEqual(facts[0].status, "user_asserted")
+
     def test_extracts_only_explicit_profile_assertions(self) -> None:
         facts = extract_profile_facts(
             [
@@ -82,6 +90,17 @@ class ProfileFactTests(unittest.TestCase):
 
 
 class EligibilityAssessmentTests(unittest.TestCase):
+    def test_residence_and_unparsed_conditions_do_not_imply_possible_eligibility(self) -> None:
+        facts = extract_profile_facts(["I live in West Bengal."], run_id="residence-only")
+        result = assess_eligibility(
+            evidence("The applicant must own an eligible textile enterprise.", states=["West Bengal"]),
+            facts,
+            locale=SupportedLocale.ENGLISH,
+        )
+
+        self.assertEqual(result.level, "unknown")
+        self.assertIn("met", [criterion.status for criterion in result.criteria])
+
     def test_one_question_contract_is_preserved_for_every_locale(self) -> None:
         for locale in SupportedLocale:
             with self.subTest(locale=locale):

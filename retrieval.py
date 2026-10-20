@@ -56,6 +56,13 @@ _DOMAIN_TERM_ALIASES = {
     "documents": "document",
     "disabilities": "disability",
     "disabled": "disability",
+    "work": "employment",
+    "healthcare": "health",
+    "studies": "education",
+    "studying": "education",
+    "पढ़ाई": "education",
+    "शिक्षण": "education",
+    "खेती": "agriculture",
     # Hindi and Marathi.
     "छात्रवृत्ति": "scholarship",
     "शिष्यवृत्ती": "scholarship",
@@ -90,6 +97,27 @@ _DOMAIN_TERM_ALIASES = {
     "নথি": "document",
     "যোগ্যতা": "eligibility",
     "প্রতিবন্ধী": "disability",
+    "পড়াশোনা": "education",
+    "ছাত্র": "student",
+    "ছাত্রী": "student",
+    "শিক্ষার্থী": "student",
+    "চাকরি": "employment",
+    "চিকিৎসা": "health",
+    "কৃষিকাজ": "agriculture",
+    "বাসস্থান": "housing",
+    "ব্যবসা": "business",
+    "porashona": "education",
+    "porasuna": "education",
+    "chhatro": "student",
+    "chatro": "student",
+    "chhatri": "student",
+    "chakri": "employment",
+    "chikitsa": "health",
+    "byabsha": "business",
+    "পঢ়া": "education",
+    "শুনা": "education",
+    "চাকৰি": "employment",
+    "কৃষি": "agriculture",
     # Tamil.
     "உதவித்தொகை": "scholarship",
     "விவசாயி": "farmer",
@@ -102,6 +130,10 @@ _DOMAIN_TERM_ALIASES = {
     "ஆவணங்கள்": "document",
     "தகுதி": "eligibility",
     "மாற்றுத்திறனாளி": "disability",
+    "கல்வி": "education",
+    "வேலை": "employment",
+    "மருத்துவம்": "health",
+    "விவசாயம்": "agriculture",
     # Telugu.
     "ఉపకారవేతనం": "scholarship",
     "రైతు": "farmer",
@@ -114,6 +146,10 @@ _DOMAIN_TERM_ALIASES = {
     "పత్రాలు": "document",
     "అర్హత": "eligibility",
     "వికలాంగులు": "disability",
+    "విద్య": "education",
+    "ఉద్యోగం": "employment",
+    "వైద్యం": "health",
+    "వ్యవసాయం": "agriculture",
     # Gujarati.
     "શિષ્યવૃત્તિ": "scholarship",
     "ખેડૂત": "farmer",
@@ -126,6 +162,10 @@ _DOMAIN_TERM_ALIASES = {
     "દસ્તાવેજો": "document",
     "પાત્રતા": "eligibility",
     "દિવ્યાંગ": "disability",
+    "શિક્ષણ": "education",
+    "નોકરી": "employment",
+    "ખેતી": "agriculture",
+    "રહેઠાણ": "housing",
     # Malayalam.
     "സ്കോളർഷിപ്പ്": "scholarship",
     "കർഷകൻ": "farmer",
@@ -138,6 +178,11 @@ _DOMAIN_TERM_ALIASES = {
     "രേഖകൾ": "document",
     "യോഗ്യത": "eligibility",
     "ഭിന്നശേഷി": "disability",
+    "വിദ്യാഭ്യാസം": "education",
+    "ജോലി": "employment",
+    "ചികിത്സ": "health",
+    "കൃഷി": "agriculture",
+    "വീട്": "housing",
     # Punjabi.
     "ਵਜ਼ੀਫ਼ਾ": "scholarship",
     "ਕਿਸਾਨ": "farmer",
@@ -150,6 +195,10 @@ _DOMAIN_TERM_ALIASES = {
     "ਦਸਤਾਵੇਜ਼": "document",
     "ਯੋਗਤਾ": "eligibility",
     "ਅਪਾਹਜ": "disability",
+    "ਪੜ੍ਹਾਈ": "education",
+    "ਨੌਕਰੀ": "employment",
+    "ਖੇਤੀ": "agriculture",
+    "ਘਰ": "housing",
     # Odia.
     "ବୃତ୍ତି": "scholarship",
     "କୃଷକ": "farmer",
@@ -162,6 +211,11 @@ _DOMAIN_TERM_ALIASES = {
     "ଦଲିଲ": "document",
     "ଯୋଗ୍ୟତା": "eligibility",
     "ଭିନ୍ନକ୍ଷମ": "disability",
+    "ଶିକ୍ଷା": "education",
+    "ଚାକିରି": "employment",
+    "ଚିକିତ୍ସା": "health",
+    "କୃଷି": "agriculture",
+    "ଘର": "housing",
 }
 
 
@@ -218,6 +272,7 @@ class SearchFilters:
     states: tuple[str, ...] = ()
     categories: tuple[str, ...] = ()
     include_inactive: bool = False
+    topic_terms: tuple[str, ...] = ()
 
     def matches(self, metadata: Mapping[str, MetadataValue]) -> bool:
         publication_status = str(metadata.get("publication_status", "unknown"))
@@ -246,6 +301,10 @@ class SearchFilters:
             available_categories
         ):
             return False
+        if self.topic_terms:
+            topic_text = " ".join((str(metadata.get("name", "")), *available_categories))
+            if not set(self.topic_terms).intersection(query_terms(topic_text)):
+                return False
         return True
 
 
