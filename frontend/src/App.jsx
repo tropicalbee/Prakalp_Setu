@@ -258,6 +258,15 @@ const MessageDetails = ({ message, onChecklistUpdate, disabled }) => {
   );
 };
 
+const hasVisibleMessageContent = (message) => (
+  message.role !== 'bot'
+  || Boolean(message.content)
+  || Boolean(message.eligibility)
+  || Boolean(message.application?.checklist)
+  || (Array.isArray(message.sources) && message.sources.length > 0)
+  || Boolean(message.retryText)
+);
+
 // 1. UI TRANSLATION DICTIONARY (11 Languages)
 const translations = {
   "English": {
@@ -912,7 +921,7 @@ export default function App() {
 
           <div className="space-y-8">
             {messages.map((msg, idx) => (
-              <div key={idx} className={`flex gap-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div key={idx} className={`${hasVisibleMessageContent(msg) ? 'flex' : 'hidden'} gap-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 {msg.role === 'bot' && (
                   <div className="flex-shrink-0 mt-1 w-8 h-8 rounded-full overflow-hidden flex items-center justify-center border border-gray-100 bg-white">
                     <img src="/logo.png" alt="Prakalp Setu Logo" className="w-full h-full object-cover" />

@@ -451,8 +451,12 @@ async def chat_endpoint(
                 "done",
                 {"run_id": run_id, "persistence": "not_attempted"},
             )
-        except Exception:
-            logger.warning("Chat run failed")
+        except Exception as error:
+            logger.warning(
+                "Chat run failed run_id=%s error_type=%s",
+                run_id,
+                type(error).__name__,
+            )
             yield encode_sse(
                 "error",
                 {
