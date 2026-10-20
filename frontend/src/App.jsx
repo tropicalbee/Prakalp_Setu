@@ -1,6 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ArrowUp, Mic, Square, Globe, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import './App.css'; 
+import {
+  LANGUAGE_BY_LOCALE,
+  detectInputLocale,
+  plainTextForDisplay,
+  plainTextForSpeech,
+  voiceForLocale,
+} from './language.js';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -449,13 +456,7 @@ export default function App() {
   const handleLanguageChange = (e) => {
     const selectedCode = e.target.value;
     setApiLanguageCode(selectedCode);
-
-    const langMap = {
-      'en-IN': 'English', 'hi-IN': 'Hindi', 'bn-IN': 'Bengali', 'ta-IN': 'Tamil',
-      'te-IN': 'Telugu', 'mr-IN': 'Marathi', 'gu-IN': 'Gujarati', 
-      'ml-IN': 'Malayalam', 'pa-IN': 'Punjabi', 'od-IN': 'Odia', 'as-IN': 'Assamese'
-    };
-    setUiLanguage(langMap[selectedCode] || 'English');
+    setUiLanguage(LANGUAGE_BY_LOCALE[selectedCode] || 'English');
     
     if ('speechSynthesis' in window) {
       window.speechSynthesis.cancel();
@@ -543,12 +544,15 @@ export default function App() {
     }
   };
 
-  const speakText = (text) => {
+  const speakText = (text, locale = apiLanguageCode) => {
     if (isAudioEnabled && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel(); 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = apiLanguageCode; 
-      utterance.rate = 1.0; 
+      const speechText = plainTextForSpeech(text);
+      if (!speechText) return;
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(speechText);
+      utterance.lang = locale;
+      utterance.voice = voiceForLocale(window.speechSynthesis.getVoices(), locale);
+      utterance.rate = 1.0;
       window.speechSynthesis.speak(utterance);
     }
   };
@@ -563,7 +567,12 @@ export default function App() {
     
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     
-    const userMsg = textToSend;
+    const userMsg = textToSend.trim();
+    const requestLocale = detectInputLocale(userMsg, apiLanguageCode);
+    if (requestLocale !== apiLanguageCode) {
+      setApiLanguageCode(requestLocale);
+      setUiLanguage(LANGUAGE_BY_LOCALE[requestLocale] || 'English');
+    }
     const existingRequest = pendingRequestRef.current;
     const requestId = existingRequest?.message === userMsg
       ? existingRequest.requestId
@@ -586,7 +595,7 @@ export default function App() {
           message: userMsg,
           conversation_id: session.conversationId,
           request_id: requestId,
-          locale: apiLanguageCode,
+          locale: requestLocale,
         }),
         signal: controller.signal,
       });
@@ -686,7 +695,7 @@ export default function App() {
       setIsTyping(false);
       if (!streamResult.error) {
         pendingRequestRef.current = null;
-        speakText(streamResult.text);
+        speakText(streamResult.text, requestLocale);
       }
       
     } catch (error) {
@@ -956,7 +965,9 @@ export default function App() {
                 
                 <div className={`max-w-[80%] ${msg.role === 'user' ? 'bg-gray-100 px-5 py-3.5 rounded-2xl rounded-tr-sm text-gray-800' : 'text-gray-800 pt-1.5'}`}>
                   <div className="text-[16px] leading-relaxed whitespace-pre-wrap">
-                    {msg.content}
+                    {msg.role === 'bot' && typeof msg.content === 'string'
+                      ? plainTextForDisplay(msg.content)
+                      : msg.content}
                   </div>
                   {msg.role === 'bot' && (
                     <>

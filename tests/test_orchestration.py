@@ -202,6 +202,28 @@ class BoundedOrchestratorTests(unittest.TestCase):
         self.assertEqual(result["response_text"].count("?"), 1)
         self.assertEqual(result["trace"][-1]["outcome"], "out_of_scope")
 
+    def test_greeting_gets_a_localized_greeting_without_search_or_model(self) -> None:
+        model = FakeModel()
+        search = FakeSearchService(accepted_response())
+        orchestrator = BoundedOrchestrator(model, search)  # type: ignore[arg-type]
+
+        result = asyncio.run(
+            orchestrator.graph.ainvoke(
+                orchestrator.initial_state(
+                    message="nomoskar",
+                    locale=SupportedLocale.BENGALI,
+                    run_id="run-greeting",
+                )
+            )
+        )
+
+        self.assertEqual(search.calls, [])
+        self.assertEqual(model.calls, [])
+        self.assertEqual(result["intent"], "greeting")
+        self.assertTrue(result["response_text"].startswith("নমস্কার!"))
+        self.assertEqual(result["response_text"].count("?"), 1)
+        self.assertEqual(result["trace"][-1]["outcome"], "greeting")
+
     def test_low_confidence_retrieval_does_not_reach_the_model(self) -> None:
         model = FakeModel()
         search = FakeSearchService(rejected_response())
