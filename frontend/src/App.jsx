@@ -8,6 +8,13 @@ import {
   plainTextForSpeech,
   voiceForLocale,
 } from './language.js';
+import {
+  messagesFromHistory,
+  readSavedSession,
+  requestSessionResume,
+  saveSessionReference,
+  sessionFromResponse,
+} from './session.js';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -16,20 +23,15 @@ const requestAnonymousSession = async (storageConsent, signal) => {
   if (storageConsent === 'persistent') requestBody.retention_days = 30;
   const response = await fetch(`${API_BASE_URL}/sessions/anonymous`, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(requestBody),
-    signal,
+    signal: signal || AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error('Session creation failed');
 
   const issuedSession = await response.json();
-  return {
-    conversationId: issuedSession.conversation_id,
-    accessToken: issuedSession.access_token,
-    expiresAt: issuedSession.expires_at,
-    storageConsent: issuedSession.storage_consent,
-    dataExpiresAt: issuedSession.data_expires_at,
-  };
+  return sessionFromResponse(issuedSession);
 };
 
 const consumeSseStream = async (response, onEvent) => {
@@ -373,6 +375,7 @@ export default function App() {
   
   const [session, setSession] = useState(null);
   const [sessionError, setSessionError] = useState(false);
+  const [recoveryError, setRecoveryError] = useState('');
   const [persistChat, setPersistChat] = useState(false);
   
   const [messages, setMessages] = useState([]);
@@ -387,6 +390,7 @@ export default function App() {
   const pendingRequestRef = useRef(null);
   const chatAbortControllerRef = useRef(null);
   const transcriptionAbortControllerRef = useRef(null);
+  const connectionPromiseRef = useRef(null);
 
   const t = translations[uiLanguage];
 
@@ -394,6 +398,7 @@ export default function App() {
     try {
       setSession(await requestAnonymousSession(storageConsent));
       setSessionError(false);
+      setRecoveryError('');
       return true;
     } catch {
       setSessionError(true);
@@ -412,22 +417,47 @@ export default function App() {
   useEffect(() => {
     let stopped = false;
     let retryTimer;
-    let controller;
     let failedAttempts = 0;
 
+    const restore = async () => {
+      const saved = readSavedSession(window.sessionStorage, window.localStorage);
+      if (!saved) return { issuedSession: await requestAnonymousSession('session_only') };
+      const issuedSession = await requestSessionResume(API_BASE_URL, saved.conversationId);
+      const response = await fetch(`${API_BASE_URL}/conversations/${saved.conversationId}`, {
+        headers: { Authorization: `Bearer ${issuedSession.accessToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error('Conversation history could not be loaded.');
+      const history = await response.json();
+      return { issuedSession, saved, turns: history.turns };
+    };
+
     const connect = async () => {
-      controller = new AbortController();
       try {
-        const issuedSession = await requestAnonymousSession(
-          'session_only',
-          controller.signal,
-        );
+        connectionPromiseRef.current ||= restore();
+        const { issuedSession, saved, turns = [] } = await connectionPromiseRef.current;
         if (!stopped) {
           setSession(issuedSession);
+          setPersistChat(issuedSession.storageConsent === 'persistent');
+          setMessages(messagesFromHistory(turns));
+          const locale = saved?.locale || turns.at(-1)?.locale || 'en-IN';
+          setApiLanguageCode(locale);
+          setUiLanguage(LANGUAGE_BY_LOCALE[locale] || 'English');
+          setIsAudioEnabled(saved?.audioEnabled ?? true);
+          const interrupted = turns.at(-1);
+          if (interrupted && interrupted.status !== 'completed') {
+            pendingRequestRef.current = { message: interrupted.user_message, requestId: interrupted.request_id, locale: interrupted.locale };
+          }
           setSessionError(false);
+          setRecoveryError('');
         }
       } catch (error) {
-        if (stopped || error.name === 'AbortError') return;
+        if (stopped) return;
+        connectionPromiseRef.current = null;
+        if (error.code === 'resume_unavailable') {
+          setRecoveryError('Your saved chat could not be restored. Retry, or start a new chat.');
+          return;
+        }
         failedAttempts += 1;
         setSessionError(true);
         const retryDelay = Math.min(500 * (2 ** (failedAttempts - 1)), 5_000);
@@ -438,10 +468,45 @@ export default function App() {
     connect();
     return () => {
       stopped = true;
-      controller?.abort();
       window.clearTimeout(retryTimer);
     };
   }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    try {
+      saveSessionReference(session, {
+        locale: apiLanguageCode, audioEnabled: isAudioEnabled,
+      }, window.sessionStorage, window.localStorage);
+    } catch {
+      // The active chat still works when the browser disallows storage.
+    }
+  }, [session, apiLanguageCode, isAudioEnabled]);
+
+  const retrySavedSession = async () => {
+    const saved = readSavedSession(window.sessionStorage, window.localStorage);
+    if (!saved) return createSession();
+    try {
+      const resumed = await requestSessionResume(API_BASE_URL, saved.conversationId);
+      const response = await fetch(`${API_BASE_URL}/conversations/${saved.conversationId}`, {
+        headers: { Authorization: `Bearer ${resumed.accessToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error('History restoration failed');
+      const history = await response.json();
+      setMessages(messagesFromHistory(history.turns));
+      const locale = saved.locale || history.turns.at(-1)?.locale || 'en-IN';
+      setApiLanguageCode(locale);
+      setUiLanguage(LANGUAGE_BY_LOCALE[locale] || 'English');
+      setIsAudioEnabled(saved.audioEnabled ?? true);
+      setPersistChat(resumed.storageConsent === 'persistent');
+      setSession(resumed);
+      setSessionError(false);
+      setRecoveryError('');
+    } catch {
+      setRecoveryError('Your saved chat is still unavailable. Retry, or start a new chat.');
+    }
+  };
 
   useEffect(() => {
     let timer;
@@ -568,27 +633,39 @@ export default function App() {
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     
     const userMsg = textToSend.trim();
-    const requestLocale = detectInputLocale(userMsg, apiLanguageCode);
+    const existingRequest = pendingRequestRef.current;
+    const isRetry = existingRequest?.message === userMsg;
+    const requestLocale = isRetry && existingRequest.locale
+      ? existingRequest.locale : detectInputLocale(userMsg, apiLanguageCode);
     if (requestLocale !== apiLanguageCode) {
       setApiLanguageCode(requestLocale);
       setUiLanguage(LANGUAGE_BY_LOCALE[requestLocale] || 'English');
     }
-    const existingRequest = pendingRequestRef.current;
-    const requestId = existingRequest?.message === userMsg
+    const requestId = isRetry
       ? existingRequest.requestId
       : crypto.randomUUID();
-    pendingRequestRef.current = { message: userMsg, requestId };
-    setMessages(prev => [...prev, { role: 'user', content: userMsg }]);
+    pendingRequestRef.current = { message: userMsg, requestId, locale: requestLocale };
+    setMessages(prev => {
+      const previousAttempt = prev.findIndex(message => message.role === 'user' && message.requestId === requestId);
+      return previousAttempt >= 0
+        ? prev.slice(0, previousAttempt + 1)
+        : [...prev, { role: 'user', content: userMsg, requestId }];
+    });
     setInputValue('');
     setIsTyping(true);
     const controller = new AbortController();
     chatAbortControllerRef.current = controller;
 
     try {
-      const response = await fetch(`${API_BASE_URL}/chat`, {
+      let activeSession = session;
+      if (Date.parse(activeSession.expiresAt) <= Date.now() + 30_000) {
+        activeSession = await requestSessionResume(API_BASE_URL, session.conversationId);
+        setSession(activeSession);
+      }
+      const sendRequest = (credentials) => fetch(`${API_BASE_URL}/chat`, {
         method: 'POST',
         headers: {
-          'Authorization': `Bearer ${session.accessToken}`,
+          'Authorization': `Bearer ${credentials.accessToken}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -599,6 +676,12 @@ export default function App() {
         }),
         signal: controller.signal,
       });
+      let response = await sendRequest(activeSession);
+      if (response.status === 401) {
+        activeSession = await requestSessionResume(API_BASE_URL, session.conversationId);
+        setSession(activeSession);
+        response = await sendRequest(activeSession);
+      }
 
       if (response.status === 429) {
         setIsTyping(false);
@@ -621,15 +704,7 @@ export default function App() {
       }
 
       if (response.status === 401) {
-        setIsTyping(false);
-        setInputValue(userMsg);
-        setMessages(prev => [
-          ...prev.slice(0, -1),
-          { role: 'bot', content: 'Your secure session expired. Please send the message again.' },
-        ]);
-        setSession(null);
-        await createSession();
-        return;
+        throw new Error('Session renewal failed');
       }
 
       if (response.status === 409) {
@@ -700,6 +775,10 @@ export default function App() {
       
     } catch (error) {
       setIsTyping(false);
+      if (error.code === 'resume_unavailable') {
+        setSession(null);
+        setRecoveryError('Your saved chat could not be restored. Retry, or start a new chat.');
+      }
       setInputValue(userMsg);
       setMessages(prev => [
         ...prev,
@@ -930,6 +1009,18 @@ export default function App() {
       {/* CHAT AREA */}
       <main className="flex-1 overflow-y-auto w-full scroll-smooth">
         <div className="max-w-3xl mx-auto w-full pb-40 px-6 mt-6">
+          {recoveryError && (
+            <div role="alert" className="mb-6 rounded-xl border border-gray-200 p-4 text-sm">
+              <p>{recoveryError}</p>
+              <button onClick={retrySavedSession} className="mr-4 mt-3 underline">Retry connection</button>
+              <button onClick={async () => {
+                if (await createSession()) {
+                  setMessages([]);
+                  pendingRequestRef.current = null;
+                }
+              }} className="mt-3 underline">Start a new chat</button>
+            </div>
+          )}
           
           {messages.length === 0 && (
              <div className="mb-12 mt-12 text-center fade-in">
@@ -956,7 +1047,7 @@ export default function App() {
 
           <div className="space-y-8">
             {messages.map((msg, idx) => (
-              <div key={idx} className={`${hasVisibleMessageContent(msg) ? 'flex' : 'hidden'} gap-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+              <div key={idx} data-message-role={msg.role} className={`${hasVisibleMessageContent(msg) ? 'flex' : 'hidden'} gap-4 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
                 {msg.role === 'bot' && (
                   <div className="flex-shrink-0 mt-1 w-8 h-8 rounded-full overflow-hidden flex items-center justify-center border border-gray-100 bg-white">
                     <img src="/logo.png" alt="Prakalp Setu Logo" className="w-full h-full object-cover" />
@@ -982,7 +1073,10 @@ export default function App() {
                       />
                       {msg.retryText && (
                         <button
-                          onClick={() => handleSend(msg.retryText)}
+                          onClick={() => {
+                            if (msg.requestId) pendingRequestRef.current = { message: msg.retryText, requestId: msg.requestId, locale: msg.locale };
+                            handleSend(msg.retryText);
+                          }}
                           disabled={isTyping || !session}
                           className="mt-3 rounded-full border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                         >
@@ -1064,6 +1158,7 @@ export default function App() {
                     <Mic className="w-5 h-5" strokeWidth={2} />
                   </button>
                   <button 
+                    aria-label="Send message"
                     onClick={() => handleSend(inputValue)}
                     disabled={!inputValue.trim() || cooldown > 0 || !session || isTyping}
                     className="p-2 bg-black text-white rounded-full hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-400 transition-colors"
