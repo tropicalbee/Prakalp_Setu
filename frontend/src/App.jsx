@@ -403,13 +403,37 @@ export default function App() {
   }, [messages, isTyping]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    requestAnonymousSession('session_only', controller.signal)
-      .then(setSession)
-      .catch((error) => {
-        if (error.name !== 'AbortError') setSessionError(true);
-      });
-    return () => controller.abort();
+    let stopped = false;
+    let retryTimer;
+    let controller;
+    let failedAttempts = 0;
+
+    const connect = async () => {
+      controller = new AbortController();
+      try {
+        const issuedSession = await requestAnonymousSession(
+          'session_only',
+          controller.signal,
+        );
+        if (!stopped) {
+          setSession(issuedSession);
+          setSessionError(false);
+        }
+      } catch (error) {
+        if (stopped || error.name === 'AbortError') return;
+        failedAttempts += 1;
+        setSessionError(true);
+        const retryDelay = Math.min(500 * (2 ** (failedAttempts - 1)), 5_000);
+        retryTimer = window.setTimeout(connect, retryDelay);
+      }
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      controller?.abort();
+      window.clearTimeout(retryTimer);
+    };
   }, []);
 
   useEffect(() => {
@@ -849,13 +873,15 @@ export default function App() {
               </div>
             </details>
 
-            <button 
-              onClick={handleReset}
-              className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-all"
-              title="Delete Chat & Reset Settings"
-            >
-              <RefreshCw size={18} />
-            </button>
+            {messages.length > 0 && (
+              <button
+                onClick={handleReset}
+                className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-all"
+                title="Delete Chat & Reset Settings"
+              >
+                <RefreshCw size={18} />
+              </button>
+            )}
 
             <button 
               onClick={() => {
@@ -1014,7 +1040,7 @@ export default function App() {
                   onChange={(e) => setInputValue(e.target.value)}
                   onKeyDown={handleKeyDown}
                   disabled={cooldown > 0 || !session || isTyping}
-                  placeholder={sessionError ? 'Could not start a secure session. Use reset to retry.' : cooldown > 0 ? `Please wait ${cooldown} seconds...` : !session ? 'Starting a secure session...' : t.placeholder}
+                  placeholder={sessionError ? 'Backend is starting. Reconnecting automatically...' : cooldown > 0 ? `Please wait ${cooldown} seconds...` : !session ? 'Starting a secure session...' : t.placeholder}
                   className={`w-full max-h-[200px] min-h-[56px] py-4 pl-5 pr-[100px] bg-transparent border-none focus:ring-0 resize-none outline-none text-[16px] ${cooldown > 0 ? 'placeholder:text-red-400 text-red-600 cursor-not-allowed' : 'placeholder:text-gray-400'}`}
                   rows={1}
                 />

@@ -4,6 +4,7 @@ import unittest
 import httpx
 
 from provider_io import (
+    DEFAULT_GROQ_MODEL,
     ProviderIOSettings,
     ProviderInputError,
     SpeechProviderError,
@@ -160,6 +161,7 @@ class ProviderSettingsTests(unittest.TestCase):
                 "MODEL_TIMEOUT_SECONDS": "20",
                 "FIRESTORE_TIMEOUT_SECONDS": "5",
                 "CHAT_RUN_TIMEOUT_SECONDS": "60",
+                "GROQ_MODEL": "openai/gpt-oss-120b",
             }
         )
 
@@ -168,6 +170,19 @@ class ProviderSettingsTests(unittest.TestCase):
         self.assertEqual(settings.model_timeout_seconds, 20)
         self.assertEqual(settings.firestore_timeout_seconds, 5)
         self.assertEqual(settings.chat_run_timeout_seconds, 60)
+        self.assertEqual(settings.groq_model, "openai/gpt-oss-120b")
+
+    def test_groq_model_has_a_current_production_default_and_is_configurable(self) -> None:
+        self.assertEqual(
+            ProviderIOSettings.from_environment({}).groq_model,
+            DEFAULT_GROQ_MODEL,
+        )
+        self.assertEqual(
+            ProviderIOSettings.from_environment(
+                {"GROQ_MODEL": "  openai/gpt-oss-20b  "}
+            ).groq_model,
+            "openai/gpt-oss-20b",
+        )
 
     def test_invalid_provider_limits_fail_at_startup(self) -> None:
         invalid_environments = (
@@ -177,6 +192,8 @@ class ProviderSettingsTests(unittest.TestCase):
             {"MODEL_TIMEOUT_SECONDS": "forever"},
             {"FIRESTORE_TIMEOUT_SECONDS": "121"},
             {"CHAT_RUN_TIMEOUT_SECONDS": "301"},
+            {"GROQ_MODEL": " "},
+            {"GROQ_MODEL": "invalid model name"},
         )
         for environment in invalid_environments:
             with self.subTest(environment=environment):

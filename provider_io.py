@@ -14,6 +14,7 @@ DEFAULT_SPEECH_TIMEOUT_SECONDS = 30.0
 DEFAULT_MODEL_TIMEOUT_SECONDS = 45.0
 DEFAULT_FIRESTORE_TIMEOUT_SECONDS = 10.0
 DEFAULT_CHAT_RUN_TIMEOUT_SECONDS = 90.0
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 MIN_SPEECH_TIMEOUT_SECONDS = 1.0
 MAX_SPEECH_TIMEOUT_SECONDS = 120.0
 SARVAM_SPEECH_TO_TEXT_URL = "https://api.sarvam.ai/speech-to-text"
@@ -55,6 +56,7 @@ class SpeechProviderError(RuntimeError):
 
 @dataclass(frozen=True)
 class ProviderIOSettings:
+    groq_model: str = DEFAULT_GROQ_MODEL
     audio_max_bytes: int = DEFAULT_AUDIO_MAX_BYTES
     speech_timeout_seconds: float = DEFAULT_SPEECH_TIMEOUT_SECONDS
     model_timeout_seconds: float = DEFAULT_MODEL_TIMEOUT_SECONDS
@@ -67,6 +69,7 @@ class ProviderIOSettings:
         environment: Mapping[str, str] | None = None,
     ) -> ProviderIOSettings:
         values = os.environ if environment is None else environment
+        groq_model = _model_setting(values, "GROQ_MODEL", DEFAULT_GROQ_MODEL)
         audio_max_bytes = _bounded_int_setting(
             values,
             "AUDIO_MAX_BYTES",
@@ -103,12 +106,24 @@ class ProviderIOSettings:
             300.0,
         )
         return cls(
+            groq_model=groq_model,
             audio_max_bytes=audio_max_bytes,
             speech_timeout_seconds=speech_timeout_seconds,
             model_timeout_seconds=model_timeout_seconds,
             firestore_timeout_seconds=firestore_timeout_seconds,
             chat_run_timeout_seconds=chat_run_timeout_seconds,
         )
+
+
+def _model_setting(
+    environment: Mapping[str, str],
+    name: str,
+    default: str,
+) -> str:
+    value = environment.get(name, default).strip()
+    if not value or len(value) > 200 or any(character.isspace() for character in value):
+        raise RuntimeError(f"{name} must be a non-empty model identifier")
+    return value
 
 
 @dataclass(frozen=True)

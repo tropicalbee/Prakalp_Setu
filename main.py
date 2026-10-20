@@ -203,7 +203,7 @@ scheme_search_service = SchemeSearchService(
 
 
 llm = ChatGroq(
-    model="meta-llama/llama-4-scout-17b-16e-instruct",
+    model=provider_io_settings.groq_model,
     temperature=0,
     timeout=provider_io_settings.model_timeout_seconds,
     max_retries=1,
