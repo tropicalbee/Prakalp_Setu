@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { ArrowUp, Download, Mic, Square, Globe, Volume2, VolumeX, RefreshCw } from 'lucide-react';
+import { ArrowUp, Mic, Square, Globe, Volume2, VolumeX, RefreshCw } from 'lucide-react';
 import './App.css'; 
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
@@ -225,6 +225,36 @@ const EvidenceCards = ({ sources }) => {
         );
       })}
     </div>
+  );
+};
+
+const MessageDetails = ({ message, onChecklistUpdate, disabled }) => {
+  const hasEligibility = Boolean(message.eligibility);
+  const hasApplication = Boolean(message.application?.checklist);
+  const hasSources = Array.isArray(message.sources) && message.sources.length > 0;
+  if (!hasEligibility && !hasApplication && !hasSources) return null;
+
+  const labels = [
+    hasEligibility && 'eligibility',
+    hasApplication && 'checklist',
+    hasSources && 'sources',
+  ].filter(Boolean);
+
+  return (
+    <details className="mt-3 text-sm">
+      <summary className="w-fit cursor-pointer select-none text-gray-500 hover:text-gray-800">
+        View {labels.join(', ')}
+      </summary>
+      <div className="mt-2">
+        <EligibilityAssessment assessment={message.eligibility} />
+        <ApplicationChecklist
+          assistance={message.application}
+          disabled={disabled}
+          onUpdate={onChecklistUpdate}
+        />
+        <EvidenceCards sources={message.sources} />
+      </div>
+    </details>
   );
 };
 
@@ -495,8 +525,8 @@ export default function App() {
     transcriptionAbortControllerRef.current?.abort();
   };
 
-  const handleSend = async (textToSend = inputValue) => {
-    if (!textToSend.trim() || cooldown > 0 || !session || isTyping) return;
+  const handleSend = async (textToSend = inputValue, allowWhileBusy = false) => {
+    if (!textToSend.trim() || cooldown > 0 || !session || (isTyping && !allowWhileBusy)) return;
     
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     
@@ -744,12 +774,9 @@ export default function App() {
       
       const transcript = sttData.transcript;
 
-      setMessages(prev => [
-        ...prev.slice(0, -1),
-        { role: 'bot', content: 'Transcript ready. Review it below, then press send.' },
-      ]);
-      setInputValue(transcript);
+      setMessages(prev => prev.slice(0, -1));
       setIsTyping(false);
+      await handleSend(transcript, true);
 
     } catch (error) {
       setIsTyping(false);
@@ -784,28 +811,34 @@ export default function App() {
           </div>
           
           <div className="flex items-center gap-3">
-            <label
-              className="hidden sm:flex items-center gap-2 text-xs text-gray-600"
-              title="Off keeps the chat only for short-term session recovery. On retains it for 30 days."
-            >
-              <input
-                type="checkbox"
-                checked={persistChat}
-                onChange={handlePersistenceChange}
-                disabled={messages.length > 0 || isTyping || !session}
-              />
-              Save 30 days
-            </label>
-
-            {messages.length > 0 && (
-              <button
-                onClick={handleExport}
-                className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-full transition-all"
-                title="Export this chat"
-              >
-                <Download size={18} />
-              </button>
-            )}
+            <details className="relative hidden sm:block">
+              <summary className="cursor-pointer select-none rounded-full px-3 py-2 text-xs text-gray-500 hover:bg-gray-50 hover:text-gray-800">
+                Privacy
+              </summary>
+              <div className="absolute right-0 top-11 z-20 w-56 rounded-xl border border-gray-200 bg-white p-3 text-xs text-gray-600 shadow-lg">
+                <label
+                  className="flex items-center gap-2"
+                  title="Off keeps the chat only for short-term session recovery. On retains it for 30 days."
+                >
+                  <input
+                    type="checkbox"
+                    checked={persistChat}
+                    onChange={handlePersistenceChange}
+                    disabled={messages.length > 0 || isTyping || !session}
+                  />
+                  Save this chat for 30 days
+                </label>
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExport}
+                    className="mt-3 w-full rounded-lg border border-gray-200 px-3 py-2 text-left hover:bg-gray-50"
+                  >
+                    Export this chat
+                  </button>
+                )}
+              </div>
+            </details>
 
             <button 
               onClick={handleReset}
@@ -892,17 +925,15 @@ export default function App() {
                   </div>
                   {msg.role === 'bot' && (
                     <>
-                      <EligibilityAssessment assessment={msg.eligibility} />
-                      <ApplicationChecklist
-                        assistance={msg.application}
+                      <MessageDetails
+                        message={msg}
                         disabled={isTyping || idx !== messages.length - 1}
-                        onUpdate={(itemNumber, isCompleted) => handleSend(
+                        onChecklistUpdate={(itemNumber, isCompleted) => handleSend(
                           isCompleted
                             ? `Reopen item ${itemNumber} as pending`
                             : `Mark item ${itemNumber} complete`,
                         )}
                       />
-                      <EvidenceCards sources={msg.sources} />
                       {msg.retryText && (
                         <button
                           onClick={() => handleSend(msg.retryText)}
