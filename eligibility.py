@@ -545,6 +545,12 @@ def _question(
     return templates[fact_key]
 
 
+def profile_question(locale: SupportedLocale, fact_key: FactKey) -> str:
+    """Return the localized, single-question prompt for one explicit fact."""
+
+    return _question(locale, fact_key)
+
+
 def assess_eligibility(
     evidence: Sequence[Mapping[str, object]],
     facts: Sequence[ProfileFact],
@@ -788,7 +794,7 @@ def assess_eligibility(
     )
     missing_fact = missing[0].fact_key if missing else None
     missing_expected = missing[0].expected if missing else None
-    next_question = _question(locale, missing_fact) if missing_fact else None
+    next_question = profile_question(locale, missing_fact) if missing_fact else None
 
     return EligibilityAssessment(
         scheme_id=selected_scheme_id,

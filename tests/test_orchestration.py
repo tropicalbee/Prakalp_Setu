@@ -134,6 +134,53 @@ class BoundedOrchestratorTests(unittest.TestCase):
         self.assertIn("Use only the supplied evidence", system_prompt)
         self.assertIn("English (en-IN)", system_prompt)
 
+    def test_broad_discovery_asks_one_profile_question_before_searching(self) -> None:
+        model = FakeModel()
+        search = FakeSearchService(accepted_response())
+        database = SqliteDatabase.in_memory()
+        self.addCleanup(database.close)
+        orchestrator = BoundedOrchestrator(
+            model,
+            search,  # type: ignore[arg-type]
+            checkpointer=SqliteCheckpointSaver(database),
+        )
+        config = {"configurable": {"thread_id": "discovery-intake"}}
+
+        async def scenario():
+            first = await orchestrator.graph.ainvoke(
+                orchestrator.initial_state(
+                    message="Are there government welfare schemes for students?",
+                    locale=SupportedLocale.ENGLISH,
+                    run_id="run-discovery",
+                ),
+                config=config,
+            )
+            second = await orchestrator.graph.ainvoke(
+                orchestrator.initial_state(
+                    message="Madhya Pradesh",
+                    locale=SupportedLocale.ENGLISH,
+                    run_id="run-discovery-state",
+                ),
+                config=config,
+            )
+            return first, second
+
+        first, second = asyncio.run(scenario())
+
+        self.assertEqual(first["intent"], "scheme_discovery")
+        self.assertEqual(first["missing_fact"], "state")
+        self.assertEqual(
+            first["response_text"],
+            "Which state or union territory do you live in?",
+        )
+        self.assertEqual(search.calls, ["Are there government welfare schemes for students? Madhya Pradesh"])
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(second["profile_facts"][0]["value"], "Madhya Pradesh")
+        self.assertEqual(
+            [trace["node"] for trace in first["trace"]],
+            ["route", "ask"],
+        )
+
     def test_out_of_scope_request_uses_deterministic_fallback(self) -> None:
         model = FakeModel()
         search = FakeSearchService(accepted_response())
@@ -163,7 +210,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         result = asyncio.run(
             orchestrator.graph.ainvoke(
                 orchestrator.initial_state(
-                    message="student scholarship",
+                    message="Explain the student scholarship",
                     locale=SupportedLocale.HINDI,
                     run_id="run-3",
                 )
@@ -188,7 +235,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         result = asyncio.run(
             orchestrator.graph.ainvoke(
                 orchestrator.initial_state(
-                    message="farmer income support",
+                    message="Explain farmer income support",
                     locale=SupportedLocale.ENGLISH,
                     run_id="run-4",
                 )
