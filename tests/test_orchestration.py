@@ -9,6 +9,7 @@ from conversation_state import SqliteCheckpointSaver, SqliteDatabase
 from eligibility import extract_profile_facts
 from orchestration import (
     MAX_EVIDENCE_CHARS,
+    MAX_EVIDENCE_TEXT_CHARS,
     BoundedOrchestrator,
     OrchestrationBudgets,
     _bounded_evidence_json,
@@ -110,7 +111,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         decoded = json.loads(encoded)
         self.assertLessEqual(len(encoded), MAX_EVIDENCE_CHARS)
         self.assertEqual(decoded[0]["scheme_id"], "one")
-        self.assertEqual(len(decoded[0]["supporting_text"]), 2_000)
+        self.assertEqual(len(decoded[0]["supporting_text"]), MAX_EVIDENCE_TEXT_CHARS)
 
     def test_bounded_workflow_payload_remains_valid_json(self) -> None:
         encoded = _bounded_workflow_json(
@@ -219,7 +220,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         )
 
     def test_banglish_intake_does_not_recommend_schemes_from_residence_alone(self) -> None:
-        model = FakeModel()
+        model = FakeModel("এই বৃত্তি আপনার কাজে লাগতে পারে।")
         search = FakeSearchService(accepted_response())
         database = SqliteDatabase.in_memory()
         self.addCleanup(database.close)
@@ -282,7 +283,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
                 self.assertEqual(len(model.calls), 2)
 
     def test_yes_to_a_profile_question_records_the_fact_before_follow_up_routing(self) -> None:
-        model = FakeModel()
+        model = FakeModel("এই বৃত্তি আপনার কাজে লাগতে পারে।")
         response = accepted_response()
         search = FakeSearchService(SearchResponse(**{
             **response.__dict__,
@@ -720,10 +721,11 @@ class BoundedOrchestratorTests(unittest.TestCase):
         self.assertEqual(first["application_assistance"]["checklist"]["items"][1]["kind"], "document")
         self.assertEqual(second["application_assistance"]["checklist"]["items"][1]["status"], "completed")
         self.assertEqual(len(search.calls), 1)
-        self.assertEqual(len(model.calls), 2)
+        self.assertEqual(len(model.calls), 1)
+        self.assertIn("items are complete", second["response_text"])
         self.assertEqual(
-            [trace["node"] for trace in second["trace"][-3:]],
-            ["route", "application", "compose"],
+            [trace["node"] for trace in second["trace"][-2:]],
+            ["route", "application"],
         )
 
 

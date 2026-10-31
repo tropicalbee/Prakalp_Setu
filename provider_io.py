@@ -57,6 +57,7 @@ class SpeechProviderError(RuntimeError):
 @dataclass(frozen=True)
 class ProviderIOSettings:
     groq_model: str = DEFAULT_GROQ_MODEL
+    groq_router_model: str = DEFAULT_GROQ_MODEL
     audio_max_bytes: int = DEFAULT_AUDIO_MAX_BYTES
     speech_timeout_seconds: float = DEFAULT_SPEECH_TIMEOUT_SECONDS
     model_timeout_seconds: float = DEFAULT_MODEL_TIMEOUT_SECONDS
@@ -70,6 +71,7 @@ class ProviderIOSettings:
     ) -> ProviderIOSettings:
         values = os.environ if environment is None else environment
         groq_model = _model_setting(values, "GROQ_MODEL", DEFAULT_GROQ_MODEL)
+        groq_router_model = _model_setting(values, "GROQ_ROUTER_MODEL", groq_model)
         audio_max_bytes = _bounded_int_setting(
             values,
             "AUDIO_MAX_BYTES",
@@ -107,6 +109,7 @@ class ProviderIOSettings:
         )
         return cls(
             groq_model=groq_model,
+            groq_router_model=groq_router_model,
             audio_max_bytes=audio_max_bytes,
             speech_timeout_seconds=speech_timeout_seconds,
             model_timeout_seconds=model_timeout_seconds,

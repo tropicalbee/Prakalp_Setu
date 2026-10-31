@@ -8,6 +8,8 @@ from typing import Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scheme_ingestion import plain_scheme_text
+
 
 class SupportedLocale(str, Enum):
     ENGLISH = "en-IN"
@@ -58,18 +60,64 @@ LOCALE_NAMES: Mapping[SupportedLocale, str] = {
     SupportedLocale.ASSAMESE: "Assamese",
 }
 
-_STATUS_MESSAGES: Mapping[SupportedLocale, str] = {
-    SupportedLocale.ENGLISH: "Searching scheme evidence.",
-    SupportedLocale.HINDI: "योजना की जानकारी खोजी जा रही है।",
-    SupportedLocale.BENGALI: "প্রকল্পের তথ্য খোঁজা হচ্ছে।",
-    SupportedLocale.TAMIL: "திட்ட ஆதாரங்கள் தேடப்படுகின்றன.",
-    SupportedLocale.TELUGU: "పథకం ఆధారాలను వెతుకుతోంది.",
-    SupportedLocale.MARATHI: "योजनेची माहिती शोधत आहे.",
-    SupportedLocale.GUJARATI: "યોજનાની માહિતી શોધાઈ રહી છે.",
-    SupportedLocale.MALAYALAM: "പദ്ധതിയുടെ തെളിവുകൾ തിരയുന്നു.",
-    SupportedLocale.PUNJABI: "ਯੋਜਨਾ ਦੀ ਜਾਣਕਾਰੀ ਲੱਭੀ ਜਾ ਰਹੀ ਹੈ।",
-    SupportedLocale.ODIA: "ଯୋଜନାର ତଥ୍ୟ ଖୋଜାଯାଉଛି।",
-    SupportedLocale.ASSAMESE: "আঁচনিৰ তথ্য বিচৰা হৈছে।",
+StatusStage = Literal["searching", "checking", "writing"]
+
+_STATUS_MESSAGES: Mapping[SupportedLocale, Mapping[StatusStage, str]] = {
+    SupportedLocale.ENGLISH: {
+        "searching": "Searching scheme evidence.",
+        "checking": "Checking the eligibility rules.",
+        "writing": "Writing your answer.",
+    },
+    SupportedLocale.HINDI: {
+        "searching": "योजना की जानकारी खोजी जा रही है।",
+        "checking": "पात्रता के नियम जाँचे जा रहे हैं।",
+        "writing": "आपका उत्तर लिखा जा रहा है।",
+    },
+    SupportedLocale.BENGALI: {
+        "searching": "প্রকল্পের তথ্য খোঁজা হচ্ছে।",
+        "checking": "যোগ্যতার নিয়ম যাচাই করা হচ্ছে।",
+        "writing": "আপনার উত্তর লেখা হচ্ছে।",
+    },
+    SupportedLocale.TAMIL: {
+        "searching": "திட்ட ஆதாரங்கள் தேடப்படுகின்றன.",
+        "checking": "தகுதி விதிகள் சரிபார்க்கப்படுகின்றன.",
+        "writing": "உங்கள் பதில் எழுதப்படுகிறது.",
+    },
+    SupportedLocale.TELUGU: {
+        "searching": "పథకం ఆధారాలను వెతుకుతోంది.",
+        "checking": "అర్హత నియమాలను తనిఖీ చేస్తోంది.",
+        "writing": "మీ సమాధానం రాస్తోంది.",
+    },
+    SupportedLocale.MARATHI: {
+        "searching": "योजनेची माहिती शोधत आहे.",
+        "checking": "पात्रतेचे नियम तपासत आहे.",
+        "writing": "तुमचे उत्तर लिहित आहे.",
+    },
+    SupportedLocale.GUJARATI: {
+        "searching": "યોજનાની માહિતી શોધાઈ રહી છે.",
+        "checking": "પાત્રતાના નિયમો ચકાસાઈ રહ્યા છે.",
+        "writing": "તમારો જવાબ લખાઈ રહ્યો છે.",
+    },
+    SupportedLocale.MALAYALAM: {
+        "searching": "പദ്ധതിയുടെ തെളിവുകൾ തിരയുന്നു.",
+        "checking": "യോഗ്യതാ നിയമങ്ങൾ പരിശോധിക്കുന്നു.",
+        "writing": "നിങ്ങളുടെ മറുപടി എഴുതുന്നു.",
+    },
+    SupportedLocale.PUNJABI: {
+        "searching": "ਯੋਜਨਾ ਦੀ ਜਾਣਕਾਰੀ ਲੱਭੀ ਜਾ ਰਹੀ ਹੈ।",
+        "checking": "ਯੋਗਤਾ ਦੇ ਨਿਯਮ ਜਾਂਚੇ ਜਾ ਰਹੇ ਹਨ।",
+        "writing": "ਤੁਹਾਡਾ ਜਵਾਬ ਲਿਖਿਆ ਜਾ ਰਿਹਾ ਹੈ।",
+    },
+    SupportedLocale.ODIA: {
+        "searching": "ଯୋଜନାର ତଥ୍ୟ ଖୋଜାଯାଉଛି।",
+        "checking": "ଯୋଗ୍ୟତା ନିୟମ ଯାଞ୍ଚ କରାଯାଉଛି।",
+        "writing": "ଆପଣଙ୍କ ଉତ୍ତର ଲେଖାଯାଉଛି।",
+    },
+    SupportedLocale.ASSAMESE: {
+        "searching": "আঁচনিৰ তথ্য বিচৰা হৈছে।",
+        "checking": "যোগ্যতাৰ নিয়ম পৰীক্ষা কৰা হৈছে।",
+        "writing": "আপোনাৰ উত্তৰ লিখা হৈছে।",
+    },
 }
 
 _ERROR_MESSAGES: Mapping[SupportedLocale, str] = {
@@ -87,6 +135,8 @@ _ERROR_MESSAGES: Mapping[SupportedLocale, str] = {
 }
 
 _OPAQUE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
+_CHUNK_HEADER_PATTERN = re.compile(r"\AScheme Name:[^\n]*\n(?:[^\n]*\n){3}")
+MAX_SOURCE_EXCERPT_CHARS = 700
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 SSEEventName = Literal["status", "token", "sources", "result", "error", "done"]
 _SSE_EVENT_NAMES = frozenset(
@@ -139,12 +189,13 @@ def locale_instruction(locale: SupportedLocale) -> str:
     return (
         f"The user selected {language_name} ({locale.value}). "
         f"Write the entire user-visible answer only in {language_name}. "
-        "Keep scheme names in their official form when translation could change them."
+        "Copy scheme names exactly as the evidence writes them, in English letters. "
+        "Never translate or transliterate a scheme name, and use no other script."
     )
 
 
-def localized_status(locale: SupportedLocale) -> str:
-    return _STATUS_MESSAGES[locale]
+def localized_status(locale: SupportedLocale, stage: StatusStage = "searching") -> str:
+    return _STATUS_MESSAGES[locale][stage]
 
 
 def localized_error(locale: SupportedLocale) -> str:
@@ -187,6 +238,15 @@ def final_response_text(result: Mapping[str, Any]) -> str:
     return ""
 
 
+def source_excerpt(supporting_text: str) -> str:
+    """Readable passage for citizens, without the chunk header or page markup."""
+
+    body = plain_scheme_text(_CHUNK_HEADER_PATTERN.sub("", supporting_text, count=1))
+    if len(body) <= MAX_SOURCE_EXCERPT_CHARS:
+        return body
+    return f"{body[:MAX_SOURCE_EXCERPT_CHARS].rsplit(' ', 1)[0]}..."
+
+
 def _append_evidence_sources(
     evidence: object,
     sources: list[dict[str, object]],
@@ -215,6 +275,7 @@ def _append_evidence_sources(
                 "scheme_name": item.get("scheme_name"),
                 "section": section,
                 "supporting_text": supporting_text,
+                "excerpt": source_excerpt(supporting_text),
                 "source_url": item.get("source_url"),
                 "last_verified_at": item.get("last_verified_at"),
                 "publication_status": item.get("publication_status"),

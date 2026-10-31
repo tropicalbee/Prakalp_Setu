@@ -125,7 +125,14 @@ _INDIAN_STATES = (
 )
 _STATE_ALIASES = {
     "nct of delhi": "Delhi",
+    "new delhi": "Delhi",
     "orissa": "Odisha",
+    "odissa": "Odisha",
+    "pondicherry": "Puducherry",
+    "bengal": "West Bengal",
+    "jammu": "Jammu and Kashmir",
+    "kashmir": "Jammu and Kashmir",
+    "uttaranchal": "Uttarakhand",
     "दिल्ली": "Delhi",
     "उत्तर प्रदेश": "Uttar Pradesh",
     "उत्तराखंड": "Uttarakhand",
@@ -138,18 +145,93 @@ _STATE_ALIASES = {
     "हरियाणा": "Haryana",
     "हिमाचल प्रदेश": "Himachal Pradesh",
     "जम्मू और कश्मीर": "Jammu and Kashmir",
+    "जम्मू": "Jammu and Kashmir",
+    "कश्मीर": "Jammu and Kashmir",
+    "लद्दाख": "Ladakh",
+    "पश्चिम बंगाल": "West Bengal",
+    "बंगाल": "West Bengal",
+    "असम": "Assam",
+    "ओडिशा": "Odisha",
+    "उड़ीसा": "Odisha",
+    "तमिलनाडु": "Tamil Nadu",
+    "तमिल नाडु": "Tamil Nadu",
+    "केरल": "Kerala",
+    "कर्नाटक": "Karnataka",
+    "आंध्र प्रदेश": "Andhra Pradesh",
+    "तेलंगाना": "Telangana",
+    "गुजरात": "Gujarat",
+    "पंजाब": "Punjab",
+    "गोवा": "Goa",
+    "सिक्किम": "Sikkim",
+    "त्रिपुरा": "Tripura",
+    "मणिपुर": "Manipur",
+    "मेघालय": "Meghalaya",
+    "मिजोरम": "Mizoram",
+    "मिज़ोरम": "Mizoram",
+    "नागालैंड": "Nagaland",
+    "अरुणाचल प्रदेश": "Arunachal Pradesh",
+    "चंडीगढ़": "Chandigarh",
+    "पुडुचेरी": "Puducherry",
+    "लक्षद्वीप": "Lakshadweep",
+    "अंडमान": "Andaman and Nicobar Islands",
+    "गोंय": "Goa",
+    "लाडाख": "Ladakh",
+    "মহারাষ্ট্র": "Maharashtra",
+    "বিহার": "Bihar",
+    "ত্রিপুরা": "Tripura",
+    "ঝাড়খণ্ড": "Jharkhand",
+    "দিল্লি": "Delhi",
+    "উত্তর প্রদেশ": "Uttar Pradesh",
+    "ওড়িশা": "Odisha",
+    "মেঘালয়": "Meghalaya",
+    "মণিপুর": "Manipur",
     "লাদাখ": "Ladakh",
     "পশ্চিমবঙ্গ": "West Bengal",
+    "পশ্চিম বঙ্গ": "West Bengal",
     "অসম": "Assam",
     "আসাম": "Assam",
     "தமிழ்நாடு": "Tamil Nadu",
+    "புதுச்சேரி": "Puducherry",
+    "கேரளா": "Kerala",
+    "கர்நாடகா": "Karnataka",
+    "ஆந்திரா": "Andhra Pradesh",
+    "தெலங்கானா": "Telangana",
+    "கேரளம்": "Kerala",
     "കേരളം": "Kerala",
+    "കേരള": "Kerala",
+    "തമിഴ്നാട്": "Tamil Nadu",
+    "കർണാടക": "Karnataka",
     "ಕರ್ನಾಟಕ": "Karnataka",
     "ఆంధ్ర ప్రదేశ్": "Andhra Pradesh",
+    "ఆంధ్రప్రదేశ్": "Andhra Pradesh",
     "తెలంగాణ": "Telangana",
+    "తమిళనాడు": "Tamil Nadu",
+    "కర్ణాటక": "Karnataka",
     "ગુજરાત": "Gujarat",
+    "મહારાષ્ટ્ર": "Maharashtra",
+    "રાજસ્થાન": "Rajasthan",
     "ਪੰਜਾਬ": "Punjab",
+    "ਹਰਿਆਣਾ": "Haryana",
+    "ਚੰਡੀਗੜ੍ਹ": "Chandigarh",
+    "ਦਿੱਲੀ": "Delhi",
     "ଓଡ଼ିଶା": "Odisha",
+    "ଓଡିଶା": "Odisha",
+}
+# Abbreviations are too short to trust inside a sentence, so they only count as
+# a direct reply to the state question.
+_STATE_ABBREVIATIONS = {
+    "ap": "Andhra Pradesh",
+    "dl": "Delhi",
+    "hp": "Himachal Pradesh",
+    "jk": "Jammu and Kashmir",
+    "j&k": "Jammu and Kashmir",
+    "mh": "Maharashtra",
+    "mp": "Madhya Pradesh",
+    "tn": "Tamil Nadu",
+    "ts": "Telangana",
+    "up": "Uttar Pradesh",
+    "uk": "Uttarakhand",
+    "wb": "West Bengal",
 }
 _YES_ANSWERS = frozenset(
     {
@@ -303,51 +385,257 @@ _QUESTION_TEMPLATES: Mapping[SupportedLocale, Mapping[str, str]] = {
     },
 }
 
-_AUDIENCE_LABELS: Mapping[FactKey, str] = {
-    "is_student": "student",
-    "is_farmer": "farmer",
-    "is_woman": "woman",
-    "has_disability": "person with a disability",
-    "age_years": "age",
-    "annual_household_income": "annual household income",
-    "state": "state of residence",
-    "disability_percentage": "certified disability percentage",
+_AUDIENCE_LABELS: Mapping[SupportedLocale, Mapping[str, str]] = {
+    SupportedLocale.ENGLISH: {
+        "is_student": "student",
+        "is_farmer": "farmer",
+        "is_woman": "woman",
+        "has_disability": "person with a disability",
+    },
+    SupportedLocale.HINDI: {
+        "is_student": "छात्र",
+        "is_farmer": "किसान",
+        "is_woman": "महिला",
+        "has_disability": "दिव्यांग व्यक्ति",
+    },
+    SupportedLocale.BENGALI: {
+        "is_student": "ছাত্র বা ছাত্রী",
+        "is_farmer": "কৃষক",
+        "is_woman": "মহিলা",
+        "has_disability": "প্রতিবন্ধী ব্যক্তি",
+    },
+    SupportedLocale.TAMIL: {
+        "is_student": "மாணவர்",
+        "is_farmer": "விவசாயி",
+        "is_woman": "பெண்",
+        "has_disability": "மாற்றுத்திறனாளி",
+    },
+    SupportedLocale.TELUGU: {
+        "is_student": "విద్యార్థి",
+        "is_farmer": "రైతు",
+        "is_woman": "మహిళ",
+        "has_disability": "దివ్యాంగులు",
+    },
+    SupportedLocale.MARATHI: {
+        "is_student": "विद्यार्थी",
+        "is_farmer": "शेतकरी",
+        "is_woman": "महिला",
+        "has_disability": "दिव्यांग व्यक्ती",
+    },
+    SupportedLocale.GUJARATI: {
+        "is_student": "વિદ્યાર્થી",
+        "is_farmer": "ખેડૂત",
+        "is_woman": "મહિલા",
+        "has_disability": "દિવ્યાંગ વ્યક્તિ",
+    },
+    SupportedLocale.MALAYALAM: {
+        "is_student": "വിദ്യാർത്ഥി",
+        "is_farmer": "കർഷകൻ",
+        "is_woman": "സ്ത്രീ",
+        "has_disability": "ഭിന്നശേഷിക്കാർ",
+    },
+    SupportedLocale.PUNJABI: {
+        "is_student": "ਵਿਦਿਆਰਥੀ",
+        "is_farmer": "ਕਿਸਾਨ",
+        "is_woman": "ਔਰਤ",
+        "has_disability": "ਦਿਵਿਆਂਗ ਵਿਅਕਤੀ",
+    },
+    SupportedLocale.ODIA: {
+        "is_student": "ଛାତ୍ର",
+        "is_farmer": "କୃଷକ",
+        "is_woman": "ମହିଳା",
+        "has_disability": "ଦିବ୍ୟାଙ୍ଗ ବ୍ୟକ୍ତି",
+    },
+    SupportedLocale.ASSAMESE: {
+        "is_student": "ছাত্ৰ বা ছাত্ৰী",
+        "is_farmer": "কৃষক",
+        "is_woman": "মহিলা",
+        "has_disability": "দিব্যাংগ ব্যক্তি",
+    },
+}
+
+_AMOUNT_UNITS = (
+    r"crores?|lakhs?|lacs?|thousands?|"
+    r"करोड़|लाख|हज़ार|हजार|কোটি|লাখ|লক্ষ|হাজাৰ|হাজার|கோடி|லட்சம்|ஆயிரம்|"
+    r"కోటి|లక్ష|వేల|వేలు|કરોડ|લાખ|હજાર|കോടി|ലക്ഷം|ആയിരം|"
+    r"ਕਰੋੜ|ਲੱਖ|ਹਜ਼ਾਰ|କୋଟି|ଲକ୍ଷ|ହଜାର"
+)
+_CRORE_UNITS = ("crore", "करोड़", "কোটি", "கோடி", "కోటి", "કરોડ", "കോടി", "ਕਰੋੜ", "କୋଟି")
+_LAKH_UNITS = ("lakh", "lac", "लाख", "লাখ", "লক্ষ", "லட்சம்", "లక్ష", "લાખ", "ലക്ഷം", "ਲੱਖ", "ଲକ୍ଷ")
+_RUPEE_AMOUNT_PATTERN = re.compile(
+    rf"(?:₹|rs\.?|inr)?\s*(\d[\d,.]*)\s*({_AMOUNT_UNITS}|k\b)?",
+    re.I,
+)
+# Rule text mentions years and scheme numbers, so a limit needs a money marker.
+_MARKED_RUPEE_AMOUNT_PATTERN = re.compile(
+    rf"(?:₹|\brs\.?|\binr\b|\brupees?\b)\s*(\d[\d,.]*)\s*({_AMOUNT_UNITS}|k\b)?|"
+    rf"(\d[\d,.]*)\s*({_AMOUNT_UNITS})|"
+    r"(\d[\d,.]*)\s*(?:/-|rupees?\b)()",
+    re.I,
+)
+_AGE_UNIT = r"(?:years?|yrs?)"
+_LOWER_AGE_WORDS = (
+    r"at\s+least|minimum(?:\s+of)?|above|over|more\s+than|not\s+(?:be\s+)?less\s+than|"
+    r"greater\s+than"
+)
+_UPPER_AGE_WORDS = (
+    r"not\s+(?:be\s+)?(?:exceed(?:ing)?|more\s+than|greater\s+than|above|older\s+than)|"
+    r"maximum(?:\s+of)?|up\s?to|below|under|less\s+than|at\s+most"
+)
+_AGE_WORD_PATTERN = re.compile(r"\b(?:age|aged|ages)\b", re.I)
+_AGE_RANGE_PATTERN = re.compile(
+    rf"(\d{{1,3}})\s*(?:-|–|—|to|and)\s*(\d{{1,3}})\s*{_AGE_UNIT}",
+    re.I,
+)
+_MINIMUM_AGE_PATTERNS = (
+    re.compile(rf"\b(?:age|aged)\b.{{0,40}}?(?:{_LOWER_AGE_WORDS})\s*(\d{{1,3}})", re.I),
+    re.compile(rf"(?:{_LOWER_AGE_WORDS})\s*(\d{{1,3}})\s*{_AGE_UNIT}\s*(?:of\s+age|old|in\s+age)", re.I),
+    re.compile(rf"(\d{{1,3}})\s*{_AGE_UNIT}\s*(?:of\s+age\s*)?(?:or|and)\s*(?:above|more|older|over)", re.I),
+    re.compile(r"(?:completed|attained)\s+(?:the\s+)?age\s+of\s+(\d{1,3})", re.I),
+)
+_MAXIMUM_AGE_PATTERNS = (
+    re.compile(rf"\b(?:age|aged)\b.{{0,40}}?(?:{_UPPER_AGE_WORDS})\s*(\d{{1,3}})", re.I),
+    re.compile(rf"(?:{_UPPER_AGE_WORDS})\s*(\d{{1,3}})\s*{_AGE_UNIT}\s*(?:of\s+age|old|in\s+age)", re.I),
+    re.compile(rf"(\d{{1,3}})\s*{_AGE_UNIT}\s*(?:of\s+age\s*)?or\s*(?:less|lesser|below|younger|under)", re.I),
+)
+# These clauses state someone else's age, or a duration instead of an age. Reading
+# them as the applicant's age wrongly rules out, say, a parent applying for a child.
+_NON_APPLICANT_AGE_PATTERN = re.compile(
+    r"\b(?:child(?:ren)?|son|daughter|ward|kids?|infants?|babies|baby|boys?|girls?|"
+    r"dependents?|spouse|wife|husband|father|mother|parents?|guardians?|siblings?|"
+    r"brothers?|sisters?|relax\w*)\b",
+    re.I,
+)
+_DURATION_PATTERN = re.compile(
+    r"\b(?:resid\w*|domicile\w*|experience|service|served|working|employ\w*|member\w*|"
+    r"regist\w*|contribut\w*|completion|period|married|marriage|business|operation\w*|"
+    r"tenure|living|stay\w*|last|past|lease)\b",
+    re.I,
+)
+_ASSESSMENT_ORDER: Mapping[str, int] = {
+    "likely": 0,
+    "possible": 1,
+    "unknown": 2,
+    "unlikely": 3,
 }
 
 
-def _number(value: str) -> float:
+def _number(value: str) -> float | None:
     ascii_value = "".join(
         str(unicodedata.digit(character))
         if unicodedata.category(character) == "Nd"
         else character
         for character in value
     )
-    return float(ascii_value.replace(",", ""))
-
-
-def _rupee_amount(value: str) -> int | None:
-    match = re.search(
-        r"(?:₹|rs\.?|inr)?\s*(\d[\d,.]*)\s*(crores?|lakhs?|lacs?|thousands?|k)?",
-        value,
-        re.I,
-    )
-    if not match:
+    try:
+        return float(ascii_value.replace(",", "").rstrip("."))
+    except ValueError:
         return None
-    amount = _number(match.group(1))
-    unit = (match.group(2) or "").casefold()
+
+
+def _rupee_value(number_text: str, unit_text: str | None) -> int | None:
+    amount = _number(number_text)
+    if amount is None:
+        return None
+    unit = (unit_text or "").casefold()
     multiplier = 1
-    if unit.startswith("crore"):
+    if unit.startswith(_CRORE_UNITS):
         multiplier = 10_000_000
-    elif unit.startswith(("lakh", "lac")):
+    elif unit.startswith(_LAKH_UNITS):
         multiplier = 100_000
-    elif unit.startswith("thousand") or unit == "k":
+    elif unit:
         multiplier = 1_000
     converted = round(amount * multiplier)
     return converted if 0 <= converted <= 10_000_000_000 else None
 
 
+def _rupee_amount(value: str) -> int | None:
+    match = _RUPEE_AMOUNT_PATTERN.search(value)
+    return _rupee_value(match.group(1), match.group(2)) if match else None
+
+
+def _marked_rupee_amount(value: str) -> int | None:
+    match = _MARKED_RUPEE_AMOUNT_PATTERN.search(value)
+    if not match:
+        return None
+    groups = [group for group in match.groups() if group is not None]
+    return _rupee_value(groups[0], groups[1] if len(groups) > 1 else None)
+
+
+_NUMBER_WORD_VALUES = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20,
+    "twenty five": 25, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60,
+    "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_NUMBER_WORD_PATTERN = re.compile(
+    rf"\b({'|'.join(sorted(_NUMBER_WORD_VALUES, key=len, reverse=True))})[ -]"
+    r"(hundred|thousand|lakhs?|lacs?|crores?)\b",
+    re.I,
+)
+
+
+def figures_in_text(text: str) -> frozenset[float]:
+    """Numbers in a text with lakh and crore units expanded, for comparing claims."""
+
+    figures: set[float] = set()
+    for match in _RUPEE_AMOUNT_PATTERN.finditer(text):
+        value = _rupee_value(match.group(1), match.group(2))
+        if value is not None:
+            figures.add(float(value))
+    for match in _NUMBER_WORD_PATTERN.finditer(text):
+        base = _NUMBER_WORD_VALUES[match.group(1).casefold()]
+        unit = match.group(2).casefold()
+        multiplier = (
+            100 if unit == "hundred"
+            else 1_000 if unit == "thousand"
+            else 10_000_000 if unit.startswith("crore")
+            else 100_000
+        )
+        figures.add(float(base * multiplier))
+    return frozenset(figures)
+
+
+def _single_number(value: str) -> int | None:
+    numbers = re.findall(r"(?<![\d.,])\d{1,3}(?![\d.,])", value)
+    return int(numbers[0]) if len(numbers) == 1 else None
+
+
+def _plausible_age(value: str) -> int | None:
+    age = int(value)
+    return age if 1 <= age <= 120 else None
+
+
+def _applicant_age_bounds(clause: str) -> tuple[int | None, int | None]:
+    """Read an age rule only when it clearly describes the applicant's age."""
+
+    if _NON_APPLICANT_AGE_PATTERN.search(clause):
+        return None, None
+    has_age_word = bool(_AGE_WORD_PATTERN.search(clause))
+    if not has_age_word and _DURATION_PATTERN.search(clause):
+        return None, None
+
+    age_range = _AGE_RANGE_PATTERN.search(clause)
+    if age_range and (has_age_word or re.search(r"\bbetween\b", clause, re.I)):
+        minimum, maximum = int(age_range.group(1)), int(age_range.group(2))
+        if 0 < minimum < maximum <= 120:
+            return minimum, maximum
+        return None, None
+
+    def first(patterns: tuple[re.Pattern[str], ...]) -> int | None:
+        for pattern in patterns:
+            match = pattern.search(clause)
+            if match:
+                return _plausible_age(match.group(1))
+        return None
+
+    return first(_MINIMUM_AGE_PATTERNS), first(_MAXIMUM_AGE_PATTERNS)
+
+
 def _find_state(value: str, *, direct_answer: bool) -> str | None:
     normalized = value.casefold().strip(" .")
+    if direct_answer and normalized in _STATE_ABBREVIATIONS:
+        return _STATE_ABBREVIATIONS[normalized]
     for alias, canonical in _STATE_ALIASES.items():
         if alias in normalized:
             return canonical
@@ -383,6 +671,49 @@ def _deserialize_facts(
             ),
         )
     return restored
+
+
+def normalized_fact_value(key: FactKey, value: object) -> FactValue:
+    """Validate a value from the model before it can become a profile fact."""
+
+    if key in {"is_student", "is_farmer", "is_woman", "has_disability"}:
+        return value if isinstance(value, bool) else None
+    if key == "state":
+        if not isinstance(value, str):
+            return None
+        return next(
+            (state for state in _INDIAN_STATES if state.casefold() == value.strip().casefold()),
+            None,
+        )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = round(value)
+    limits = {
+        "age_years": (1, 120),
+        "annual_household_income": (0, 10_000_000_000),
+        "disability_percentage": (0, 100),
+    }
+    minimum, maximum = limits[key]
+    return number if minimum <= number <= maximum else None
+
+
+def assert_profile_fact(
+    existing_facts: Sequence[Mapping[str, object]],
+    key: FactKey,
+    value: bool | int | str,
+    *,
+    run_id: str,
+) -> tuple[ProfileFact, ...]:
+    """Record the user's direct answer to the question that was just asked."""
+
+    facts = _deserialize_facts(existing_facts)
+    facts[key] = ProfileFact(
+        key=key,
+        value=value,
+        source_run_id=run_id,
+        source_message_index=0,
+    )
+    return tuple(facts[item] for item in sorted(facts))
 
 
 def extract_profile_facts(
@@ -430,12 +761,11 @@ def extract_profile_facts(
             normalized,
             re.I,
         )
-        if direct and pending_fact == "age_years" and age_match is None:
-            age_match = re.fullmatch(r"\s*(\d{1,3})(?:\s*years?)?\s*", normalized, re.I)
-        if age_match:
-            age = int(age_match.group(1))
-            if 0 <= age <= 120:
-                record("age_years", age, message_index, direct=direct)
+        age = int(age_match.group(1)) if age_match else None
+        if direct and pending_fact == "age_years" and age is None:
+            age = _single_number(normalized)
+        if age is not None and 0 <= age <= 120:
+            record("age_years", age, message_index, direct=direct)
 
         income_context = re.search(
             r"\b(?:annual|yearly|family|household|parents?|guardians?)\b.{0,40}\bincome\b|\bincome\b.{0,40}\b(?:annual|yearly|family|household)\b",
@@ -550,7 +880,7 @@ def _question(
         "is_woman",
         "has_disability",
     }:
-        return templates["boolean"].format(label=_AUDIENCE_LABELS[fact_key])
+        return templates["boolean"].format(label=_AUDIENCE_LABELS[locale][fact_key])
     return templates[fact_key]
 
 
@@ -639,38 +969,13 @@ def assess_eligibility(
             recognized = False
             lowered = clause.casefold()
 
-            between = re.search(
-                r"\b(?:age(?:d| limit)?|applicant.{0,24}?age).{0,30}?between\s+(\d{1,3})\s+(?:and|to|-)\s*(\d{1,3})\s*years?",
-                clause,
-                re.I,
-            )
-            if between:
-                minimum, maximum = int(between.group(1)), int(between.group(2))
-                add("age_years", "gte", minimum, clause, source, 90, f"Age must be at least {minimum}.")
-                add("age_years", "lte", maximum, clause, source, 90, f"Age must be at most {maximum}.")
+            minimum_age, maximum_age = _applicant_age_bounds(clause)
+            if minimum_age is not None:
+                add("age_years", "gte", minimum_age, clause, source, 90, f"Age must be at least {minimum_age}.")
                 recognized = True
-            else:
-                minimum_age = re.search(
-                    r"\b(?:age.{0,28}?(?:at least|minimum)|not be less than)\s*(\d{1,3})\s*(?:years?)?",
-                    clause,
-                    re.I,
-                )
-                maximum_age = re.search(
-                    r"\b(?:age.{0,28}?(?:not exceed|not be greater than|maximum|up to)|"
-                    r"(\d{1,3})\s*years?\s+or\s+(?:less|lesser))",
-                    clause,
-                    re.I,
-                )
-                if minimum_age:
-                    minimum = int(minimum_age.group(1))
-                    add("age_years", "gte", minimum, clause, source, 90, f"Age must be at least {minimum}.")
-                    recognized = True
-                if maximum_age:
-                    maximum_text = maximum_age.group(1) or maximum_age.group(2)
-                    if maximum_text:
-                        maximum = int(maximum_text)
-                        add("age_years", "lte", maximum, clause, source, 90, f"Age must be at most {maximum}.")
-                        recognized = True
+            if maximum_age is not None:
+                add("age_years", "lte", maximum_age, clause, source, 90, f"Age must be at most {maximum_age}.")
+                recognized = True
 
             income_operator = re.search(
                 r"\b(?:income|earnings).{0,100}?(?:must not exceed|should not exceed|"
@@ -679,7 +984,7 @@ def assess_eligibility(
                 re.I,
             )
             if income_operator and not re.search(r"per\s+month", clause, re.I):
-                amount = _rupee_amount(clause[income_operator.start() :])
+                amount = _marked_rupee_amount(clause[income_operator.start() :])
                 annual_context = re.search(
                     r"annual|per\s+annum|per\s+year|yearly",
                     clause,
@@ -738,7 +1043,7 @@ def assess_eligibility(
                     clause,
                     source,
                     0,
-                    "This official condition is not safely machine-normalized.",
+                    "This condition needs a person to check it.",
                 )
 
     source_is_verified = any(
@@ -818,3 +1123,9 @@ def assess_eligibility(
         missing_expected=missing_expected,
         next_question=next_question,
     )
+
+
+def assessment_rank(assessment: EligibilityAssessment) -> int:
+    """Sort key that places the most promising scheme first."""
+
+    return _ASSESSMENT_ORDER[assessment.level]

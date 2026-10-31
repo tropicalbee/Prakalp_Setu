@@ -5,6 +5,8 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, Mapping, Sequence
 
+from scheme_ingestion import plain_scheme_text
+
 
 ChecklistKind = Literal["eligibility", "document", "application_step", "verification"]
 ChecklistStatus = Literal["pending", "completed", "needs_review"]
@@ -121,7 +123,7 @@ def _item(
 
 def _application_steps(text: str) -> tuple[str, ...]:
     lines = []
-    for raw_line in text.splitlines():
+    for raw_line in plain_scheme_text(text).splitlines():
         line = " ".join(re.sub(r"<[^>]+>", " ", raw_line).split()).strip()
         if not line or line.casefold().startswith(_HEADER_PREFIXES):
             continue
