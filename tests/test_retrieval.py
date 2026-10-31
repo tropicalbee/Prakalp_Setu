@@ -142,7 +142,7 @@ class SchemeSearchServiceTests(unittest.TestCase):
     def test_topic_filter_excludes_unrelated_candidates_before_ranking(self) -> None:
         business = record_fixture(
             scheme_id="textile-1", slug="textile-incentive", name="West Bengal Textile Incentive",
-            states=["West Bengal"], categories=["Business & Entrepreneurship"],
+            states=["West Bengal"], categories=["Business & Entrepreneurship"], tags=["Textile"],
             description="Textile incentives for West Bengal enterprises.",
         )
         service = SchemeSearchService(

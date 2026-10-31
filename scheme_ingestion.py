@@ -145,6 +145,19 @@ def normalize_text(value: str) -> str:
     return "\n".join(lines)
 
 
+_MARKDOWN_LINK_PATTERN = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MARKDOWN_EMPHASIS_PATTERN = re.compile(r"\*\*|__|(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)")
+_MARKDOWN_QUOTE_PATTERN = re.compile(r"^\s*>\s?", re.MULTILINE)
+
+
+def plain_scheme_text(value: str) -> str:
+    """Remove the Markdown carried over from scraped scheme pages."""
+
+    plain = _MARKDOWN_LINK_PATTERN.sub(r"\1", value)
+    plain = _MARKDOWN_EMPHASIS_PATTERN.sub("", plain)
+    return _MARKDOWN_QUOTE_PATTERN.sub("", plain).strip()
+
+
 def _normalize_identifier(value: Any) -> Any:
     if not isinstance(value, str):
         return value
@@ -933,6 +946,24 @@ def runtime_config_from_manifest(
         distance_metric=distance_metric,
         expected_document_count=document_count,
     )
+
+
+def select_runtime_index_path(
+    configured_path: str | None,
+    *,
+    project_root: Path,
+    expected_version: str,
+    legacy_index_path: Path,
+) -> Path:
+    """Honor an explicit choice, else use the version built from this dataset."""
+
+    if configured_path:
+        path = Path(configured_path)
+        return path if path.is_absolute() else project_root / path
+    matching_version = project_root / "scheme_db_versions" / expected_version
+    if (matching_version / INDEX_MANIFEST_FILENAME).is_file():
+        return matching_version
+    return legacy_index_path
 
 
 def load_runtime_index_config(

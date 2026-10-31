@@ -2,20 +2,37 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import unicodedata
 from collections import Counter, defaultdict
-from dataclasses import dataclass
-from typing import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from typing import Callable, Iterable, Mapping, Sequence
 
 from scheme_ingestion import MetadataValue, SchemeChunk
 
 
 DEFAULT_RESULT_LIMIT = 6
-DEFAULT_CANDIDATE_LIMIT = 40
-DEFAULT_MIN_CONFIDENCE = 0.20
+DEFAULT_CANDIDATE_LIMIT = 60
+DEFAULT_MIN_CONFIDENCE = 0.42
+BM25_K1 = 1.2
+BM25_B = 0.75
+# Reciprocal Rank Fusion constant from Cormack et al., SIGIR 2009.
+RRF_K = 60
+NAME_MATCH_WEIGHT = 3.0
+SCHEME_NAME_FIELD_WEIGHT = 3
+SCHEME_TAG_FIELD_WEIGHT = 2
+FILTERED_VECTOR_OVERSAMPLE = 5
+MAX_EVIDENCE_PER_SCHEME = 2
+MIN_NAME_SCORE = 0.5
+CONFIDENT_NAME_SCORE = 0.72
+# all-MiniLM-L6-v2 cosine relevance: unrelated text sits near 0.3, matches above 0.6.
+VECTOR_NOISE_FLOOR = 0.42
+VECTOR_FULL_MATCH = 0.72
 _ENGLISH_STOPWORDS = frozenset(
     {
         "a",
+        "about",
         "am",
         "an",
         "and",
@@ -216,17 +233,114 @@ _DOMAIN_TERM_ALIASES = {
     "ଚିକିତ୍ସା": "health",
     "କୃଷି": "agriculture",
     "ଘର": "housing",
+    # Scheme vocabulary that the English dataset spells in Latin script.
+    "पीएम": "pm",
+    "পিএম": "pm",
+    "பிஎம்": "pm",
+    "పీఎం": "pm",
+    "પીએમ": "pm",
+    "പിഎം": "pm",
+    "ਪੀਐਮ": "pm",
+    "ପିଏମ": "pm",
+    "কিষাণ": "kisan",
+    "கிசான்": "kisan",
+    "కిసాన్": "kisan",
+    "કિસાન": "kisan",
+    "കിസാൻ": "kisan",
+    "କିଷାନ": "kisan",
+    "স্কলারশিপ": "scholarship",
+    "জলপানী": "scholarship",
+    "ஸ்காலர்ஷிப்": "scholarship",
+    "స్కాలర్‌షిప్": "scholarship",
+    "സ്കോളർഷിപ്പ": "scholarship",
+    "ਸਕਾਲਰਸ਼ਿਪ": "scholarship",
+    "ଛାତ୍ରବୃତ୍ତି": "scholarship",
+    "पात्र": "eligibility",
+    "যোগ্য": "eligibility",
+    "தகுதியான": "eligibility",
+    "అర్హ": "eligibility",
+    "അർഹത": "eligibility",
+    "ਯੋਗ": "eligibility",
+    "ଯୋଗ୍ୟ": "eligibility",
+    "लाभ": "benefit",
+    "फायदे": "benefit",
+    "সুবিধা": "benefit",
+    "நன்மை": "benefit",
+    "ప్రయోజన": "benefit",
+    "ફાયદા": "benefit",
+    "ഗുണ": "benefit",
+    "ਲਾਭ": "benefit",
+    "ଲାଭ": "benefit",
+    "ভাতা": "pension",
+    "ଭତ୍ତା": "pension",
+    "পেঞ্চন": "pension",
+    "নথিপত্র": "document",
+    "ନଥିପତ୍ର": "document",
+    "କାଗଜପତ୍ର": "document",
+    "दस्तावेज़": "document",
 }
+
+_INVISIBLE_JOINERS = dict.fromkeys((0x200C, 0x200D))
 
 
 def _normalized_text(value: str) -> str:
-    return unicodedata.normalize("NFKC", value).casefold().strip()
+    return unicodedata.normalize("NFKC", value).translate(_INVISIBLE_JOINERS).casefold().strip()
 
 
 _NORMALIZED_DOMAIN_TERM_ALIASES = {
     _normalized_text(term): canonical
     for term, canonical in _DOMAIN_TERM_ALIASES.items()
 }
+_INFLECTED_ALIAS_PREFIXES: dict[str, tuple[tuple[str, str], ...]] = {}
+for _alias, _canonical in sorted(
+    _NORMALIZED_DOMAIN_TERM_ALIASES.items(),
+    key=lambda item: -len(item[0]),
+):
+    if not _alias.isascii() and len(_alias) >= 3:
+        _INFLECTED_ALIAS_PREFIXES[_alias[0]] = (
+            *_INFLECTED_ALIAS_PREFIXES.get(_alias[0], ()),
+            (_alias, _canonical),
+        )
+
+# Spoken shorthand that does not appear in official scheme names.
+_TERM_EXPANSIONS: Mapping[str, tuple[str, ...]] = {
+    "pm": ("pradhan", "mantri"),
+    "cm": ("chief", "minister", "mukhyamantri"),
+    "farmer": ("kisan",),
+    "pmkisan": ("pradhan", "mantri", "kisan", "samman", "nidhi"),
+    "pmay": ("pradhan", "mantri", "awas", "yojana"),
+    "pmjay": ("pradhan", "mantri", "jan", "arogya", "yojana", "ayushman", "bharat"),
+    "kcc": ("kisan", "credit", "card"),
+}
+_COMMON_SCHEME_NAMES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (frozenset({"pm", "kisan"}), frozenset({"samman", "nidhi"})),
+    (frozenset({"ayushman", "bharat"}), frozenset({"pradhan", "mantri", "jan", "arogya", "yojana"})),
+    (frozenset({"mudra"}), frozenset({"pradhan", "mantri", "yojana"})),
+)
+# These words pick a section of a scheme and never identify the scheme itself.
+_SECTION_TERMS = frozenset(
+    {
+        "amount",
+        "application",
+        "apply",
+        "benefit",
+        "criteria",
+        "detail",
+        "document",
+        "eligibility",
+        "eligible",
+        "explain",
+        "how",
+        "qualify",
+        "tell",
+        "yojana",
+    }
+)
+_CHUNK_HEADER_PATTERN = re.compile(r"\A(?:[^\n]*\n){4}")
+# Indian-language writers often space out the letters of "PM".
+_SPACED_PM_PATTERN = re.compile(
+    "पी\\s+एम|পি\\s+এম|பி\\s+எம்|పీ\\s+ఎం|પી\\s+એમ|പി\\s+എം|ਪੀ\\s+ਐਮ|ପି\\s+ଏମ"
+)
 
 
 def _unicode_terms(value: str) -> tuple[str, ...]:
@@ -243,16 +357,61 @@ def _unicode_terms(value: str) -> tuple[str, ...]:
     return tuple(terms)
 
 
+def _english_stem(term: str) -> str:
+    """Harman S-stemmer: merge plurals without the errors of aggressive stemming."""
+
+    if len(term) <= 3 or not term.isalpha() or term.endswith(("ss", "us", "is")):
+        return term
+    if term.endswith("ies") and not term.endswith(("eies", "aies")):
+        return f"{term[:-3]}y"
+    if term.endswith(("sses", "shes", "ches", "xes", "zes")):
+        return term[:-2]
+    if term.endswith("es") and not term.endswith(("aes", "ees", "oes")):
+        return term[:-1]
+    if term.endswith("s"):
+        return term[:-1]
+    return term
+
+
+@lru_cache(maxsize=200_000)
+def _canonical_term(raw_term: str) -> str:
+    aliased = _NORMALIZED_DOMAIN_TERM_ALIASES.get(raw_term)
+    if aliased is not None:
+        return aliased
+    if raw_term.isascii():
+        stemmed = _english_stem(raw_term)
+        return _NORMALIZED_DOMAIN_TERM_ALIASES.get(stemmed, stemmed)
+    # Indian languages inflect with suffixes, so a known stem can start a longer word.
+    for alias, canonical in _INFLECTED_ALIAS_PREFIXES.get(raw_term[0], ()):
+        if raw_term.startswith(alias):
+            return canonical
+    return raw_term
+
+
+def index_terms(value: str) -> tuple[str, ...]:
+    """Tokens with repeats preserved, which BM25 needs for term frequency."""
+
+    if not value.isascii():
+        value = _SPACED_PM_PATTERN.sub(" pm ", value)
+    terms = (_canonical_term(raw_term) for raw_term in _unicode_terms(value))
+    return tuple(
+        term for term in terms if len(term) >= 2 and term not in _ENGLISH_STOPWORDS
+    )
+
+
 def query_terms(value: str) -> tuple[str, ...]:
-    terms: list[str] = []
-    seen: set[str] = set()
-    for raw_term in _unicode_terms(value):
-        term = _NORMALIZED_DOMAIN_TERM_ALIASES.get(raw_term, raw_term)
-        if len(term) < 2 or term in _ENGLISH_STOPWORDS or term in seen:
-            continue
-        seen.add(term)
-        terms.append(term)
-    return tuple(terms)
+    return tuple(dict.fromkeys(index_terms(value)))
+
+
+def _expansion_terms(terms: Iterable[str]) -> tuple[str, ...]:
+    term_set = set(terms)
+    expansions: list[str] = []
+    for term in term_set:
+        expansions.extend(_TERM_EXPANSIONS.get(term, ()))
+    for short_name, full_name in _COMMON_SCHEME_NAMES:
+        if short_name <= term_set:
+            expansions.extend(sorted(full_name))
+    return tuple(dict.fromkeys(item for item in expansions if item not in term_set))
 
 
 def _metadata_values(value: MetadataValue | None) -> tuple[str, ...]:
@@ -273,6 +432,10 @@ class SearchFilters:
     categories: tuple[str, ...] = ()
     include_inactive: bool = False
     topic_terms: tuple[str, ...] = ()
+
+    @property
+    def narrows_results(self) -> bool:
+        return bool(self.states or self.categories or self.topic_terms)
 
     def matches(self, metadata: Mapping[str, MetadataValue]) -> bool:
         publication_status = str(metadata.get("publication_status", "unknown"))
@@ -302,7 +465,13 @@ class SearchFilters:
         ):
             return False
         if self.topic_terms:
-            topic_text = " ".join((str(metadata.get("name", "")), *available_categories))
+            topic_text = " ".join(
+                (
+                    str(metadata.get("name", "")),
+                    *available_categories,
+                    *_metadata_values(metadata.get("tags")),
+                )
+            )
             if not set(self.topic_terms).intersection(query_terms(topic_text)):
                 return False
         return True
@@ -337,6 +506,7 @@ class RetrievalEvidence:
     vector_score: float
     reranker_score: float
     required_documents: tuple[str, ...] = ()
+    confidence: float = 0.0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -355,6 +525,7 @@ class RetrievalEvidence:
                 "lexical": self.lexical_score,
                 "vector": self.vector_score,
                 "reranker": self.reranker_score,
+                "confidence": self.confidence,
             },
         }
 
@@ -379,6 +550,26 @@ class SearchResponse:
         }
 
 
+def _chunk_body(page_content: str) -> str:
+    return _CHUNK_HEADER_PATTERN.sub("", page_content, count=1)
+
+
+def _lexical_document(chunk: SchemeChunk) -> str:
+    """Weight the fields a citizen is most likely to name, as in BM25F."""
+
+    name = str(chunk.metadata.get("name", ""))
+    tags = " ".join(_metadata_values(chunk.metadata.get("tags")))
+    categories = " ".join(_metadata_values(chunk.metadata.get("categories")))
+    return " ".join(
+        (
+            *[name] * SCHEME_NAME_FIELD_WEIGHT,
+            *[tags] * SCHEME_TAG_FIELD_WEIGHT,
+            categories,
+            _chunk_body(chunk.page_content),
+        )
+    )
+
+
 class LexicalIndex:
     """Small in-process BM25 index over the canonical section chunks."""
 
@@ -390,7 +581,7 @@ class LexicalIndex:
         postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
 
         for document_index, chunk in enumerate(self._chunks):
-            frequencies = Counter(query_terms(chunk.page_content))
+            frequencies = Counter(index_terms(_lexical_document(chunk)))
             document_length = sum(frequencies.values())
             self._document_lengths.append(max(document_length, 1))
             for term, frequency in frequencies.items():
@@ -399,6 +590,14 @@ class LexicalIndex:
         self._postings = dict(postings)
         self._average_document_length = sum(self._document_lengths) / len(
             self._document_lengths
+        )
+
+    def inverse_document_frequency(self, term: str) -> float:
+        document_count = len(self._chunks)
+        document_frequency = len(self._postings.get(term, ()))
+        return math.log(
+            1 + (document_count - document_frequency + 0.5)
+            / (document_frequency + 0.5)
         )
 
     def search(
@@ -412,27 +611,26 @@ class LexicalIndex:
             return ()
 
         scores: dict[int, float] = defaultdict(float)
-        document_count = len(self._chunks)
+        allowed: dict[int, bool] = {}
         for term in dict.fromkeys(terms):
             matches = self._postings.get(term, ())
             if not matches:
                 continue
-            document_frequency = len(matches)
-            inverse_document_frequency = math.log(
-                1 + (document_count - document_frequency + 0.5)
-                / (document_frequency + 0.5)
-            )
+            inverse_document_frequency = self.inverse_document_frequency(term)
             for document_index, frequency in matches:
-                chunk = self._chunks[document_index]
-                if not filters.matches(chunk.metadata):
+                is_allowed = allowed.get(document_index)
+                if is_allowed is None:
+                    is_allowed = filters.matches(self._chunks[document_index].metadata)
+                    allowed[document_index] = is_allowed
+                if not is_allowed:
                     continue
                 length_ratio = (
                     self._document_lengths[document_index]
                     / self._average_document_length
                 )
-                denominator = frequency + 1.2 * (0.25 + 0.75 * length_ratio)
+                denominator = frequency + BM25_K1 * (1 - BM25_B + BM25_B * length_ratio)
                 scores[document_index] += inverse_document_frequency * (
-                    frequency * 2.2 / denominator
+                    frequency * (BM25_K1 + 1) / denominator
                 )
 
         ordered = sorted(
@@ -443,6 +641,67 @@ class LexicalIndex:
             LexicalMatch(chunk=self._chunks[index], score=score)
             for index, score in ordered
         )
+
+
+@dataclass(frozen=True)
+class SchemeNameMatch:
+    scheme_id: str
+    scheme_name: str
+    score: float
+
+
+class SchemeNameIndex:
+    """Find schemes a query names, weighting rare words such as Kanyashree."""
+
+    def __init__(self, names: Mapping[str, str]) -> None:
+        self._names = dict(names)
+        self._terms = {
+            scheme_id: frozenset(query_terms(name))
+            for scheme_id, name in self._names.items()
+        }
+        self._postings: dict[str, list[str]] = defaultdict(list)
+        for scheme_id, terms in self._terms.items():
+            for term in terms:
+                self._postings[term].append(scheme_id)
+        scheme_count = max(len(self._names), 1)
+        self._default_weight = math.log(1 + scheme_count)
+        self._weights = {
+            term: math.log(1 + scheme_count / len(scheme_ids))
+            for term, scheme_ids in self._postings.items()
+        }
+
+    def _weight(self, terms: Iterable[str]) -> float:
+        return sum(self._weights.get(term, self._default_weight) for term in terms)
+
+    def match(self, query: str, *, limit: int = 10) -> tuple[SchemeNameMatch, ...]:
+        terms = query_terms(query)
+        core_terms = {
+            *(term for term in terms if term not in _SECTION_TERMS),
+            *(item for term in terms for item in _TERM_EXPANSIONS.get(term, ())),
+        }
+        core_terms -= {"pm", "cm"}
+        if not core_terms:
+            return ()
+        supporting_terms = core_terms.union(_expansion_terms(terms))
+        candidates: set[str] = set()
+        for term in core_terms:
+            candidates.update(self._postings.get(term, ()))
+
+        core_weight = self._weight(core_terms)
+        matches: list[SchemeNameMatch] = []
+        for scheme_id in candidates:
+            name_terms = self._terms[scheme_id]
+            query_coverage = self._weight(core_terms & name_terms) / core_weight
+            name_coverage = self._weight(supporting_terms & name_terms) / self._weight(name_terms)
+            if query_coverage + name_coverage == 0:
+                continue
+            score = 2 * query_coverage * name_coverage / (query_coverage + name_coverage)
+            if score >= MIN_NAME_SCORE:
+                matches.append(
+                    SchemeNameMatch(scheme_id, self._names[scheme_id], round(score, 6))
+                )
+        matches.sort(key=lambda item: (-item.score, item.scheme_id))
+        return tuple(matches[:limit])
 
 
 VectorSearch = Callable[[str, int], Sequence[VectorCandidate]]
@@ -467,7 +726,55 @@ def _bounded_score(value: float) -> float:
     return min(1.0, max(0.0, value))
 
 
+@dataclass
+class _Candidate:
+    page_content: str
+    metadata: Mapping[str, MetadataValue]
+    lexical_raw: float = 0.0
+    lexical_rank: int | None = None
+    vector_score: float = 0.0
+    vector_rank: int | None = None
+
+    @property
+    def fused_score(self) -> float:
+        return sum(
+            1 / (RRF_K + rank)
+            for rank in (self.lexical_rank, self.vector_rank)
+            if rank is not None
+        )
+
+
+def _evidence(
+    page_content: str,
+    metadata: Mapping[str, MetadataValue],
+    *,
+    lexical_score: float = 0.0,
+    vector_score: float = 0.0,
+    reranker_score: float = 0.0,
+    confidence: float = 0.0,
+) -> RetrievalEvidence:
+    return RetrievalEvidence(
+        scheme_id=str(metadata.get("scheme_id", "")),
+        scheme_name=str(metadata.get("name", "")),
+        section=str(metadata.get("section", "unknown")),
+        supporting_text=page_content,
+        source_url=str(metadata.get("source_url", "")),
+        last_verified_at=str(metadata.get("last_verified_at", "")),
+        publication_status=str(metadata.get("publication_status", "unknown")),
+        source_status=str(metadata.get("source_status", "unverified")),
+        applicable_states=_metadata_values(metadata.get("states")),
+        categories=_metadata_values(metadata.get("categories")),
+        lexical_score=round(lexical_score, 6),
+        vector_score=round(vector_score, 6),
+        reranker_score=round(reranker_score, 6),
+        required_documents=_metadata_values(metadata.get("required_documents")),
+        confidence=round(confidence, 6),
+    )
+
+
 class SchemeSearchService:
+    """Hybrid search: BM25 and vector rankings merged with Reciprocal Rank Fusion."""
+
     def __init__(
         self,
         chunks: Sequence[SchemeChunk],
@@ -484,6 +791,99 @@ class SchemeSearchService:
         self._vector_search = vector_search
         self._min_confidence = min_confidence
         self._candidate_limit = candidate_limit
+        self._chunks_by_scheme: dict[str, list[SchemeChunk]] = defaultdict(list)
+        for chunk in chunks:
+            self._chunks_by_scheme[str(chunk.metadata.get("scheme_id", ""))].append(chunk)
+        self._name_index = SchemeNameIndex(
+            {
+                scheme_id: str(scheme_chunks[0].metadata.get("name", ""))
+                for scheme_id, scheme_chunks in self._chunks_by_scheme.items()
+            }
+        )
+
+    def scheme_name_match(self, query: str) -> SchemeNameMatch | None:
+        """Return the scheme a message clearly names, if any."""
+
+        matches = self._name_index.match(query, limit=1)
+        if matches and matches[0].score >= CONFIDENT_NAME_SCORE:
+            return matches[0]
+        return None
+
+    def scheme_evidence(
+        self,
+        scheme_id: str,
+        *,
+        sections: Sequence[str],
+        per_section: int = 3,
+    ) -> tuple[RetrievalEvidence, ...]:
+        """Load sections by identity so a rule never depends on what ranked highly."""
+
+        selected: list[RetrievalEvidence] = []
+        scheme_chunks = self._chunks_by_scheme.get(scheme_id, ())
+        for section in sections:
+            section_chunks = [
+                chunk for chunk in scheme_chunks if chunk.metadata.get("section") == section
+            ]
+            selected.extend(
+                _evidence(chunk.page_content, chunk.metadata)
+                for chunk in section_chunks[:per_section]
+            )
+        return tuple(selected)
+
+    def _section_chunk(
+        self,
+        scheme_id: str,
+        section: str,
+    ) -> SchemeChunk | None:
+        return next(
+            (
+                chunk
+                for chunk in self._chunks_by_scheme.get(scheme_id, ())
+                if chunk.metadata.get("section") == section
+            ),
+            None,
+        )
+
+    def _coverage(self, terms: Sequence[str], candidate: _Candidate) -> float:
+        """Share of the query's information content that this chunk contains."""
+
+        weights = {
+            term: self._lexical_index.inverse_document_frequency(term) for term in terms
+        }
+        total_weight = sum(weights.values())
+        if total_weight <= 0:
+            return 0.0
+        chunk_terms = set(
+            index_terms(
+                " ".join(
+                    (
+                        str(candidate.metadata.get("name", "")),
+                        " ".join(_metadata_values(candidate.metadata.get("tags"))),
+                        " ".join(_metadata_values(candidate.metadata.get("categories"))),
+                        _chunk_body(candidate.page_content),
+                    )
+                )
+            )
+        )
+        return sum(weight for term, weight in weights.items() if term in chunk_terms) / total_weight
+
+    def _vector_candidates(
+        self,
+        query: str,
+        terms: Sequence[str],
+        filters: SearchFilters,
+    ) -> tuple[Sequence[VectorCandidate], bool]:
+        if self._vector_search is None:
+            return (), False
+        # The embedding model is English-only, so non-Latin text searches by its aliases.
+        vector_query = query if query.isascii() else " ".join(terms)
+        fetch_limit = self._candidate_limit
+        if filters.narrows_results:
+            fetch_limit *= FILTERED_VECTOR_OVERSAMPLE
+        try:
+            return self._vector_search(vector_query, fetch_limit), False
+        except Exception:
+            return (), True
 
     def search(
         self,
@@ -505,125 +905,71 @@ class SchemeSearchService:
                 vector_degraded=False,
             )
 
+        searched_terms = (*terms, *_expansion_terms(terms))
+        candidates: dict[tuple[str, str, int, str], _Candidate] = {}
         lexical_matches = self._lexical_index.search(
-            terms,
+            searched_terms,
             filters=selected_filters,
             limit=self._candidate_limit,
         )
-        candidates: dict[
-            tuple[str, str, int, str],
-            dict[str, object],
-        ] = {}
-        for match in lexical_matches:
+        for rank, match in enumerate(lexical_matches, start=1):
             key = _candidate_key(match.chunk.page_content, match.chunk.metadata)
-            candidates[key] = {
-                "page_content": match.chunk.page_content,
-                "metadata": match.chunk.metadata,
-                "lexical_raw": match.score,
-                "vector": 0.0,
-            }
-
-        vector_degraded = False
-        if self._vector_search is not None:
-            try:
-                vector_matches = self._vector_search(
-                    " ".join(terms),
-                    self._candidate_limit,
-                )
-            except Exception:
-                vector_matches = ()
-                vector_degraded = True
-            for match in vector_matches:
-                if (
-                    not match.page_content.strip()
-                    or not str(match.metadata.get("scheme_id", "")).strip()
-                    or not str(match.metadata.get("name", "")).strip()
-                    or not str(match.metadata.get("section", "")).strip()
-                ):
-                    vector_degraded = True
-                    continue
-                if not selected_filters.matches(match.metadata):
-                    continue
-                key = _candidate_key(match.page_content, match.metadata)
-                candidate = candidates.setdefault(
-                    key,
-                    {
-                        "page_content": match.page_content,
-                        "metadata": match.metadata,
-                        "lexical_raw": 0.0,
-                        "vector": 0.0,
-                    },
-                )
-                candidate["vector"] = max(
-                    float(candidate["vector"]),
-                    _bounded_score(match.relevance_score),
-                )
-
-        ranked: list[RetrievalEvidence] = []
-        query_term_set = set(terms)
-        requested_section = self._requested_section(query_term_set)
-        normalized_query_for_name = " ".join(terms)
-        for candidate in candidates.values():
-            page_content = str(candidate["page_content"])
-            metadata = candidate["metadata"]
-            if not isinstance(metadata, Mapping):
-                continue
-            lexical_raw = float(candidate["lexical_raw"])
-            lexical_score = 1 - math.exp(-lexical_raw / 3.0)
-            vector_score = _bounded_score(float(candidate["vector"]))
-            candidate_terms = set(query_terms(page_content))
-            overlap_score = len(query_term_set.intersection(candidate_terms)) / len(
-                query_term_set
-            )
-            section = str(metadata.get("section", "unknown"))
-            section_bonus = 0.08 if section == requested_section else 0.0
-            scheme_name = str(metadata.get("name", ""))
-            normalized_name = " ".join(query_terms(scheme_name))
-            name_bonus = (
-                0.12
-                if normalized_query_for_name
-                and normalized_query_for_name in normalized_name
-                else 0.0
-            )
-            reranker_score = _bounded_score(
-                0.45 * vector_score
-                + 0.35 * lexical_score
-                + 0.15 * overlap_score
-                + section_bonus
-                + name_bonus
-            )
-            ranked.append(
-                RetrievalEvidence(
-                    scheme_id=str(metadata.get("scheme_id", "")),
-                    scheme_name=scheme_name,
-                    section=section,
-                    supporting_text=page_content,
-                    source_url=str(metadata.get("source_url", "")),
-                    last_verified_at=str(metadata.get("last_verified_at", "")),
-                    publication_status=str(
-                        metadata.get("publication_status", "unknown")
-                    ),
-                    source_status=str(metadata.get("source_status", "unverified")),
-                    applicable_states=_metadata_values(metadata.get("states")),
-                    categories=_metadata_values(metadata.get("categories")),
-                    lexical_score=round(lexical_score, 6),
-                    vector_score=round(vector_score, 6),
-                    reranker_score=round(reranker_score, 6),
-                    required_documents=_metadata_values(
-                        metadata.get("required_documents")
-                    ),
-                )
+            candidates[key] = _Candidate(
+                page_content=match.chunk.page_content,
+                metadata=match.chunk.metadata,
+                lexical_raw=match.score,
+                lexical_rank=rank,
             )
 
-        ranked.sort(
-            key=lambda item: (
-                -item.reranker_score,
-                item.scheme_id,
-                item.section,
-                item.supporting_text,
-            )
+        vector_matches, vector_degraded = self._vector_candidates(
+            normalized_query,
+            terms,
+            selected_filters,
         )
-        if not ranked:
+        vector_rank = 0
+        for match in vector_matches:
+            if (
+                not match.page_content.strip()
+                or not str(match.metadata.get("scheme_id", "")).strip()
+                or not str(match.metadata.get("name", "")).strip()
+                or not str(match.metadata.get("section", "")).strip()
+            ):
+                vector_degraded = True
+                continue
+            if not selected_filters.matches(match.metadata):
+                continue
+            vector_rank += 1
+            key = _candidate_key(match.page_content, match.metadata)
+            candidate = candidates.setdefault(
+                key,
+                _Candidate(page_content=match.page_content, metadata=match.metadata),
+            )
+            candidate.vector_score = max(
+                candidate.vector_score,
+                _bounded_score(match.relevance_score),
+            )
+            candidate.vector_rank = vector_rank
+
+        requested_section = self._requested_section(set(terms))
+        name_scores: dict[str, float] = {}
+        name_boosts: dict[str, float] = {}
+        for rank, match in enumerate(self._name_index.match(normalized_query), start=1):
+            representative = self._section_chunk(match.scheme_id, requested_section)
+            representative = representative or self._section_chunk(match.scheme_id, "overview")
+            if representative is None or not selected_filters.matches(representative.metadata):
+                continue
+            name_scores[match.scheme_id] = match.score
+            name_boosts[match.scheme_id] = NAME_MATCH_WEIGHT * match.score / (RRF_K + rank)
+            key = _candidate_key(representative.page_content, representative.metadata)
+            candidates.setdefault(
+                key,
+                _Candidate(
+                    page_content=representative.page_content,
+                    metadata=representative.metadata,
+                ),
+            )
+
+        if not candidates:
             return SearchResponse(
                 query=normalized_query,
                 normalized_terms=terms,
@@ -632,9 +978,85 @@ class SchemeSearchService:
                 rejection_reason="no_candidates",
                 vector_degraded=vector_degraded,
             )
-        if ranked[0].reranker_score < self._min_confidence:
+
+        return self._ranked_response(
+            normalized_query,
+            terms,
+            candidates.values(),
+            name_scores=name_scores,
+            name_boosts=name_boosts,
+            requested_section=requested_section,
+            limit=limit,
+            vector_degraded=vector_degraded,
+        )
+
+    def _ranked_response(
+        self,
+        query: str,
+        terms: tuple[str, ...],
+        candidates: Iterable[_Candidate],
+        *,
+        name_scores: Mapping[str, float],
+        name_boosts: Mapping[str, float],
+        requested_section: str,
+        limit: int,
+        vector_degraded: bool,
+    ) -> SearchResponse:
+        vector_active = self._vector_search is not None and not vector_degraded
+        by_scheme: dict[str, list[RetrievalEvidence]] = defaultdict(list)
+        scheme_scores: Counter[str] = Counter()
+        for candidate in candidates:
+            scheme_id = str(candidate.metadata.get("scheme_id", ""))
+            coverage = self._coverage(terms, candidate)
+            confidence = coverage
+            if vector_active:
+                semantic = _bounded_score(
+                    (candidate.vector_score - VECTOR_NOISE_FLOOR)
+                    / (VECTOR_FULL_MATCH - VECTOR_NOISE_FLOOR)
+                )
+                confidence = max(coverage * 0.75, (coverage + semantic) / 2)
+            name_score = name_scores.get(scheme_id, 0.0)
+            if name_score >= CONFIDENT_NAME_SCORE:
+                confidence = max(confidence, name_score)
+            fused = candidate.fused_score
+            if candidate.metadata.get("section") == requested_section:
+                fused += 0.25 / RRF_K
+            by_scheme[scheme_id].append(
+                _evidence(
+                    candidate.page_content,
+                    candidate.metadata,
+                    lexical_score=1 - math.exp(-candidate.lexical_raw / 3.0),
+                    vector_score=candidate.vector_score,
+                    reranker_score=fused,
+                    confidence=confidence,
+                )
+            )
+
+        for scheme_id, evidence in by_scheme.items():
+            evidence.sort(
+                key=lambda item: (
+                    -item.reranker_score,
+                    item.section,
+                    item.supporting_text,
+                )
+            )
+            # Several matching sections are stronger support than one lucky chunk.
+            support = sum(
+                item.reranker_score / (position + 1)
+                for position, item in enumerate(evidence[:3])
+            )
+            scheme_scores[scheme_id] = support + name_boosts.get(scheme_id, 0.0)
+
+        ranked_schemes = sorted(
+            by_scheme,
+            key=lambda scheme_id: (-scheme_scores[scheme_id], scheme_id),
+        )
+        best_confidence = max(
+            item.confidence for evidence in by_scheme.values() for item in evidence
+        )
+        if best_confidence < self._min_confidence:
             return SearchResponse(
-                query=normalized_query,
+                query=query,
                 normalized_terms=terms,
                 evidence=(),
                 rejected=True,
@@ -643,22 +1065,22 @@ class SchemeSearchService:
             )
 
         selected: list[RetrievalEvidence] = []
-        scheme_counts: Counter[str] = Counter()
         result_floor = self._min_confidence * 0.6
-        for item in ranked:
-            if item.reranker_score < result_floor:
-                continue
-            if scheme_counts[item.scheme_id] >= 2:
-                continue
-            selected.append(item)
-            scheme_counts[item.scheme_id] += 1
+        for scheme_id in ranked_schemes:
+            scheme_evidence = [
+                item for item in by_scheme[scheme_id] if item.confidence >= result_floor
+            ][:MAX_EVIDENCE_PER_SCHEME]
+            for item in scheme_evidence:
+                selected.append(
+                    replace(item, reranker_score=round(scheme_scores[scheme_id], 6))
+                )
             if len(selected) >= limit:
                 break
 
         return SearchResponse(
-            query=normalized_query,
+            query=query,
             normalized_terms=terms,
-            evidence=tuple(selected),
+            evidence=tuple(selected[:limit]),
             rejected=False,
             rejection_reason=None,
             vector_degraded=vector_degraded,
@@ -670,7 +1092,7 @@ class SchemeSearchService:
             return "eligibility"
         if terms.intersection({"apply", "application", "document"}):
             return "application"
-        if terms.intersection({"benefit", "benefits", "amount"}):
+        if terms.intersection({"benefit", "amount"}):
             return "benefits"
         return "overview"
 
