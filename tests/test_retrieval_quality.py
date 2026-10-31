@@ -7,9 +7,11 @@ from evaluate_retrieval_quality import (
     GOLDEN_CASES,
     NAMED_SCHEME_CASES,
     OUT_OF_SCOPE_CASES,
+    PARAPHRASE_DEV_CASES,
     build_service,
     evaluation_cases,
     load_dataset,
+    measure_paraphrases,
 )
 from retrieval import LexicalIndex, evaluate_retrieval
 from scheme_ingestion import build_chunks
@@ -39,6 +41,10 @@ class RealDatasetRetrievalTests(unittest.TestCase):
         evaluation = self.evaluate(GOLDEN_CASES)
         self.assertGreaterEqual(evaluation.recall_at_limit, 0.75)
         self.assertGreaterEqual(evaluation.mean_reciprocal_rank, 0.75)
+
+    def test_paraphrases_reach_the_app_result_limit(self) -> None:
+        scores = measure_paraphrases(self.service, self.records, PARAPHRASE_DEV_CASES)
+        self.assertGreaterEqual(scores["found"], 11)
 
     def test_most_unrelated_queries_are_rejected(self) -> None:
         self.assertGreaterEqual(self.evaluate(OUT_OF_SCOPE_CASES).rejection_accuracy, 0.6)

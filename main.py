@@ -5,7 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Sequence
 
 import anyio
 import httpx
@@ -23,6 +23,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 # Database & Tools
 from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
+from sentence_transformers import CrossEncoder
 
 # The AI Brain & Agent Framework
 from langchain_groq import ChatGroq
@@ -58,11 +59,14 @@ from api_contracts import (
 from orchestration import BoundedOrchestrator
 from privacy import PrivacySettings, redact_sensitive_text
 from retrieval import (
+    Reranker,
     SchemeSearchService,
     VectorCandidate,
 )
 from scheme_ingestion import (
     build_chunks,
+    embedding_is_multilingual,
+    embedding_options,
     index_version,
     load_runtime_index_config,
     load_schemes,
@@ -255,10 +259,7 @@ index_config = load_runtime_index_config(
     configured_index_path,
     legacy_index_path=legacy_index_path,
 )
-embeddings = HuggingFaceEmbeddings(
-    model_name=index_config.embedding_model,
-    model_kwargs={"local_files_only": True},
-)
+embeddings = HuggingFaceEmbeddings(**embedding_options(index_config.embedding_model))
 vectorstore = Chroma(
     collection_name=index_config.collection_name,
     persist_directory=str(index_config.index_path),
@@ -298,6 +299,28 @@ def vector_search(query: str, limit: int) -> tuple[VectorCandidate, ...]:
     )
 
 
+def load_reranker(model_name: str) -> Reranker | None:
+    """Search keeps working without the reranker, so a missing model only logs a warning."""
+
+    if not model_name:
+        return None
+    try:
+        cross_encoder = CrossEncoder(model_name, local_files_only=True)
+    except Exception:
+        logger.warning("Reranker is off: model %s could not be loaded.", model_name)
+        return None
+
+    def rerank(query: str, passages: Sequence[str]) -> Sequence[float]:
+        return cross_encoder.predict(
+            [(query, passage) for passage in passages],
+            show_progress_bar=False,
+        )
+
+    return rerank
+
+
+reranker_model = os.getenv("RERANKER_MODEL", "").strip()
+reranker = load_reranker(reranker_model)
 search_chunks = build_chunks(
     scheme_records,
     scheme_id_aliases=scheme_validation.alias_map,
@@ -305,6 +328,8 @@ search_chunks = build_chunks(
 scheme_search_service = SchemeSearchService(
     search_chunks,
     vector_search=vector_search if vector_search_enabled else None,
+    reranker=reranker,
+    multilingual_vectors=embedding_is_multilingual(index_config.embedding_model),
 )
 
 
@@ -368,6 +393,7 @@ async def health() -> dict[str, object]:
         "status": "ok",
         "index": active_index_name,
         "hybrid_search": vector_search_enabled,
+        "reranker": reranker_model if reranker is not None else None,
         "documents": len(search_chunks),
         "answer_model": provider_io_settings.groq_model,
         "router_model": provider_io_settings.groq_router_model,

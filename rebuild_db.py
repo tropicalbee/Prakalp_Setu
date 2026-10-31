@@ -19,6 +19,7 @@ from scheme_ingestion import (
     DatasetValidationError,
     INDEX_MANIFEST_FILENAME,
     PreparedIndex,
+    embedding_options,
     manifests_match,
     prepare_index,
     sha256_file,
@@ -196,10 +197,7 @@ def build_index(prepared: PreparedIndex, *, batch_size: int) -> str:
         from langchain_core.documents import Document
         from langchain_huggingface import HuggingFaceEmbeddings
 
-        embeddings = HuggingFaceEmbeddings(
-            model_name=prepared.embedding_model,
-            model_kwargs={"local_files_only": True},
-        )
+        embeddings = HuggingFaceEmbeddings(**embedding_options(prepared.embedding_model))
         vectorstore = Chroma(
             collection_name=prepared.collection_name,
             persist_directory=str(prepared.output_path),

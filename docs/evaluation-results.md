@@ -31,9 +31,30 @@ Each cell shows recall@10 and then MRR.
 | Paraphrase | 4 | 0.000 / 0.000 | 0.167 / 0.042 | 0.333 / 0.300 | 0.333 / 0.300 | 0.000 / 0.000 | 0.333 / 0.286 |
 | State filtered | 4 | 0.750 / 0.625 | 0.750 / 0.750 | 0.750 / 0.583 | 0.750 / 0.750 | 0.750 / 0.750 | 1.000 / 0.778 |
 
-### What hybrid still gets wrong
+### Paraphrase search
 
-Two paraphrases miss the top 10: "pension after sixty for people in the unorganised sector" and "loan to start a small business without collateral". Both need a query about a concept to match a scheme that uses different words. A better embedding model or a reranker is the next step, and both need your approval.
+The table above is measured at 10 passages, but the chat app receives 6, which is about three schemes. Four paraphrases were also too few to tune against. So paraphrase work has its own measure: distinct schemes at the app's limit, where any one accepted scheme counts.
+
+There are 14 dev queries for tuning and 16 held-out queries. The held-out set was labelled from scheme names alone, and its misses stay out of the console report. It runs only with `--held-out`.
+
+| Run | Change | Recall@10 | MRR | Hit@1 | Dev found | Dev first | Held-out found | Held-out first |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| 0 | Baseline | 0.818 | 0.813 | 0.800 | 9/14 | 7/14 | 4/16 | 3/16 |
+| 1 | Scheme profile ranking | 0.818 | 0.817 | 0.800 | 9/14 | 6/14 | not run | not run |
+| 2 | Spelling and number aliases | 0.909 | 0.834 | 0.800 | 10/14 | 6/14 | not run | not run |
+| 3 | Scope signal | 0.909 | 0.910 | 0.900 | 11/14 | 10/14 | not run | not run |
+| 4 | Profile counts per scheme, not per passage | 0.909 | 0.910 | 0.900 | 12/14 | 10/14 | not run | not run |
+| 5 | Checkpoint, no new models | 0.909 | 0.910 | 0.900 | 12/14 | 10/14 | 7/16 | 3/16 |
+
+Recall, MRR, and Hit@1 use the original 25 queries. Run 4 fixed a regression from run 1, where the overview passage beat the section the user asked for. Search takes about 225 ms, roughly 10 ms more than the previous code.
+
+Run 5 finds 12 of 14 dev queries but only 7 of 16 unseen ones, and first place on the held-out set did not move, so expect the held-out numbers on new queries.
+
+All 12 dev queries without a state expect a national scheme, so run 3 may flatter the scope signal.
+
+A multilingual embedding model and a reranker come next. The code supports both, has only been tested with stand-ins, and leaves them off until the models are downloaded. The `all-MiniLM-L6-v2` score thresholds will need recalibrating for a new embedding model.
+
+### What hybrid still gets wrong
 
 Search alone also accepts two of the five off-topic queries, "what is the capital of France" and "who won the cricket world cup". In the full app the router refuses these first, as the end-to-end results show.
 

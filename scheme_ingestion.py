@@ -30,6 +30,25 @@ SUPPORTED_INDEX_SCHEMA_VERSIONS = frozenset({"1", INDEX_SCHEMA_VERSION})
 CANONICAL_SERIALIZATION = "json-utf8-lf-v1"
 SCHEME_RECORD_SCHEMA_VERSION = "1"
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+# E5 models are trained with a task prefix, and they read the supported Indian languages.
+_E5_MODEL_MARKER = "e5"
+
+
+def embedding_is_multilingual(model_name: str) -> bool:
+    return _E5_MODEL_MARKER in model_name.casefold()
+
+
+def embedding_options(model_name: str) -> dict[str, Any]:
+    """Keyword arguments for HuggingFaceEmbeddings, shared by index builds and queries."""
+
+    options: dict[str, Any] = {
+        "model_name": model_name,
+        "model_kwargs": {"local_files_only": True},
+    }
+    if embedding_is_multilingual(model_name):
+        options["encode_kwargs"] = {"prompt": "passage: ", "normalize_embeddings": True}
+        options["query_encode_kwargs"] = {"prompt": "query: ", "normalize_embeddings": True}
+    return options
 DEFAULT_COLLECTION_NAME = "langchain"
 DEFAULT_DISTANCE_METRIC = "cosine"
 DEFAULT_CHUNK_SIZE = 1_000

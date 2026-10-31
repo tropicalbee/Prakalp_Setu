@@ -5,6 +5,8 @@ Compare every method and save a report:
 
 Without --index only the methods that need no embedding model run.
 Results go to docs/evaluation/retrieval-<method>.json, one file per method.
+
+Tune with the dev paraphrases. Pass --held-out only to score a finished configuration.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from retrieval import (  # noqa: E402
+    Reranker,
     RetrievalEvaluationCase,
     SchemeSearchService,
     SearchFilters,
@@ -30,7 +33,13 @@ from retrieval import (  # noqa: E402
     VectorSearch,
     evaluate_retrieval,
 )
-from scheme_ingestion import SchemeRecord, build_chunks, load_schemes  # noqa: E402
+from scheme_ingestion import (  # noqa: E402
+    SchemeRecord,
+    build_chunks,
+    embedding_is_multilingual,
+    embedding_options,
+    load_schemes,
+)
 
 
 RESULTS_DIRECTORY = PROJECT_ROOT / "docs" / "evaluation"
@@ -101,6 +110,108 @@ CASE_GROUPS = {
     "out_of_scope": OUT_OF_SCOPE_CASES,
     "all": GOLDEN_CASES,
 }
+# Any one expected scheme satisfies a case below. The dev set is for tuning. The held-out
+# set was labelled from scheme names alone, and its misses stay out of the console report.
+PARAPHRASE_DEV_CASES = (
+    *PARAPHRASE_CASES,
+    GoldenCase(
+        "free cooking gas connection for poor women",
+        ("Pradhan Mantri Ujjwala Yojana", "Pradhan Mantri Ujjwala Yojana 2.0"),
+    ),
+    GoldenCase(
+        "accident insurance cover for a very small yearly premium",
+        ("Pradhan Mantri Suraksha Bima Yojana",),
+    ),
+    GoldenCase(
+        "crop insurance when drought or flood destroys the harvest",
+        ("Pradhan Mantri Fasal Bima Yojna (PMFBY)",),
+    ),
+    GoldenCase(
+        "cash support for pregnant women for their first child",
+        ("Pradhan Mantri Matru Vandana Yojana",),
+    ),
+    GoldenCase(
+        "working capital loan for street vendors",
+        ("PM Street Vendor’s AtmaNirbhar Nidhi (PM SVANidhi)",),
+    ),
+    GoldenCase(
+        "help for carpenters, blacksmiths and other traditional artisans",
+        ("PM Vishwakarma",),
+    ),
+    GoldenCase(
+        "pension for shopkeepers and small traders",
+        ("National Pension Scheme For Traders And Self Employed Persons",),
+    ),
+    GoldenCase(
+        "money for the family when the main earner dies",
+        ("National Family Benefit Scheme",),
+    ),
+    GoldenCase("monthly cash for women", ("Mahtari Vandan Yojana",), "Chhattisgarh"),
+    GoldenCase("bicycle for girls going to school", ("Mukhyamantri Balika Cycle Yojna",), "Bihar"),
+)
+PARAPHRASE_HELD_OUT_CASES = (
+    GoldenCase(
+        "life insurance through my bank account at a low premium",
+        ("Pradhan Mantri Jeevan Jyoti Bima Yojana",),
+    ),
+    GoldenCase(
+        "subsidy to set up a new small factory or service unit",
+        ("Prime Minister's Employment Generation Programme",),
+    ),
+    GoldenCase(
+        "free skill training for unemployed youth",
+        (
+            "Pradhan Mantri Kaushal Vikas Yojana - Short Term Training",
+            "Pradhan Mantri Kaushal Vikas Yojana - Special Projects",
+        ),
+    ),
+    GoldenCase(
+        "pucca house for a homeless family in a village",
+        ("Pradhan Mantri Awaas Yojana - Gramin",),
+    ),
+    GoldenCase(
+        "monthly pension for widows from poor households",
+        ("Indira Gandhi National Widow Pension Scheme",),
+    ),
+    GoldenCase(
+        "cash reward for delivering a baby in a government hospital",
+        ("Janani Suraksha Yojana (JSY)",),
+    ),
+    GoldenCase(
+        "solar panels on my roof and free electricity",
+        ("PM – Surya Ghar: Muft Bijli Yojana",),
+    ),
+    GoldenCase(
+        "test the soil on my farm",
+        (
+            "RKVY Soil Health and Fertility - Soil Health Card",
+            "RKVY Soil Health and Fertility Village level Soil Testing Lab",
+        ),
+    ),
+    GoldenCase(
+        "money to build a toilet for rural households",
+        ("Swachh Bharat Mission (Grameen) Phase II", "Swachh Bharat Mission – Grameen PHASE I"),
+    ),
+    GoldenCase(
+        "stipend for young people learning a trade at a company",
+        ("National Apprenticeship Promotion Scheme-2",),
+    ),
+    GoldenCase(
+        "school scholarship for tribal children",
+        ("Pre Matric Scholarship For Scheduled Tribe Students",),
+    ),
+    GoldenCase("monthly money for women", ("Mukhyamantri - Majhi Ladki Bahin Yojana",), "Maharashtra"),
+    GoldenCase("monthly allowance for homemakers", ("Lakshmir Bhandar Scheme",), "West Bengal"),
+    GoldenCase("financial help for farmers", ("Krishak Bandhu Scheme",), "West Bengal"),
+    GoldenCase("savings for a baby girl when she is born", ("Ladli Laxmi Yojana",), "Madhya Pradesh"),
+    GoldenCase("life insurance for farmers if they die", ("Rythu Bima Scheme",), "Telangana"),
+)
+PARAPHRASE_SETS = {
+    "dev": PARAPHRASE_DEV_CASES,
+    "held_out": PARAPHRASE_HELD_OUT_CASES,
+}
+# SchemeSearchService.search defaults to this, and the chat app does not override it.
+APP_RESULT_LIMIT = 6
 
 
 def load_dataset() -> tuple[tuple[SchemeRecord, ...], dict[str, str]]:
@@ -135,11 +246,31 @@ def build_service(
     aliases: dict[str, str],
     *,
     vector_search: VectorSearch | None = None,
+    reranker: Reranker | None = None,
+    multilingual_vectors: bool = False,
 ) -> SchemeSearchService:
     return SchemeSearchService(
         build_chunks(records, scheme_id_aliases=aliases),
         vector_search=vector_search,
+        reranker=reranker,
+        multilingual_vectors=multilingual_vectors,
     )
+
+
+def index_embedding_model(index_path: Path) -> str:
+    manifest = json.loads((index_path / "index_manifest.json").read_text(encoding="utf-8"))
+    return manifest["embedding_model"]
+
+
+def cross_encoder_reranker(model_name: str) -> Reranker:
+    from sentence_transformers import CrossEncoder
+
+    model = CrossEncoder(model_name, local_files_only=True)
+
+    def rerank(query: str, passages: Sequence[str]) -> Sequence[float]:
+        return model.predict([(query, passage) for passage in passages], show_progress_bar=False)
+
+    return rerank
 
 
 def chroma_vector_search(index_path: Path) -> VectorSearch:
@@ -150,10 +281,7 @@ def chroma_vector_search(index_path: Path) -> VectorSearch:
     store = Chroma(
         collection_name=manifest["collection_name"],
         persist_directory=str(index_path),
-        embedding_function=HuggingFaceEmbeddings(
-            model_name=manifest["embedding_model"],
-            model_kwargs={"local_files_only": True},
-        ),
+        embedding_function=HuggingFaceEmbeddings(**embedding_options(manifest["embedding_model"])),
         create_collection_if_not_exists=False,
     )
 
@@ -179,13 +307,49 @@ def configure_method(service: SchemeSearchService, method: str) -> SchemeSearchS
         service._name_index = SchemeNameIndex({})
     if method == "vector":
         service._lexical_index.search = lambda terms, *, filters, limit: ()
+        service._profile_index.search = lambda terms, *, filters, limit: ()
     return service
+
+
+def measure_paraphrases(
+    service: SchemeSearchService,
+    records: Sequence[SchemeRecord],
+    cases: Sequence[GoldenCase],
+) -> dict[str, object]:
+    """Score what the chat app receives: distinct schemes at its real result limit."""
+
+    reciprocal_ranks: list[float] = []
+    misses: list[dict[str, object]] = []
+    for case, resolved in zip(cases, evaluation_cases(records, cases)):
+        response = service.search(case.query, filters=resolved.filters, limit=APP_RESULT_LIMIT)
+        schemes = list(dict.fromkeys(item.scheme_id for item in response.evidence))
+        rank = next(
+            (
+                position
+                for position, scheme_id in enumerate(schemes, start=1)
+                if scheme_id in resolved.expected_scheme_ids
+            ),
+            None,
+        )
+        reciprocal_ranks.append(1 / rank if rank else 0.0)
+        if rank is None:
+            names = list(dict.fromkeys(item.scheme_name for item in response.evidence))
+            misses.append({"query": case.query, "rejected": response.rejected, "got": names[:3]})
+    return {
+        "cases": len(cases),
+        "found": sum(rank > 0 for rank in reciprocal_ranks),
+        "first": sum(rank == 1 for rank in reciprocal_ranks),
+        "mrr": round(statistics.fmean(reciprocal_ranks), 3),
+        "misses": misses,
+    }
 
 
 def measure(
     service: SchemeSearchService,
     records: Sequence[SchemeRecord],
     method: str,
+    *,
+    include_held_out: bool = False,
 ) -> dict[str, object]:
     groups: dict[str, dict[str, float]] = {}
     for name, cases in CASE_GROUPS.items():
@@ -215,6 +379,11 @@ def measure(
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "case_count": len(GOLDEN_CASES),
         "groups": groups,
+        "paraphrase_sets": {
+            name: measure_paraphrases(service, records, cases)
+            for name, cases in PARAPHRASE_SETS.items()
+            if name == "dev" or include_held_out
+        },
         "hit_at_1": round(top_hits / positives, 3),
         "latency_ms": {
             "median": round(statistics.median(latencies), 1),
@@ -237,6 +406,13 @@ def print_result(result: dict[str, object]) -> None:
         print(f"    MISS {miss['query']!r} got={miss['got'][:2]}")
     for accept in result["false_accepts"]:
         print(f"    FALSE ACCEPT {accept['query']!r} got={accept['got'][:1]}")
+    for name, scores in result["paraphrase_sets"].items():
+        print(
+            f"    paraphrase {name}: found {scores['found']}/{scores['cases']} "
+            f"first {scores['first']}/{scores['cases']} mrr={scores['mrr']:.3f}"
+        )
+    for miss in result["paraphrase_sets"]["dev"]["misses"]:
+        print(f"    DEV MISS {miss['query']!r} got={miss['got'][:2]}")
 
 
 def main() -> int:
@@ -245,15 +421,24 @@ def main() -> int:
     parser.add_argument("--record", action="store_true", help="save results under docs/evaluation")
     parser.add_argument("--only", help="run one method: bm25, bm25+names, vector, hybrid")
     parser.add_argument("--label", help="save under this name instead of the method name")
+    parser.add_argument("--reranker", help="cross-encoder model for the hybrid method")
+    parser.add_argument(
+        "--held-out",
+        action="store_true",
+        help="also score the held-out paraphrases; leave off while tuning",
+    )
     arguments = parser.parse_args()
 
     records, aliases = load_dataset()
     vector_search = None
+    multilingual_vectors = False
     if arguments.index:
         index_path = arguments.index
         if not index_path.is_absolute():
             index_path = PROJECT_ROOT / index_path
         vector_search = chroma_vector_search(index_path)
+        multilingual_vectors = embedding_is_multilingual(index_embedding_model(index_path))
+    reranker = cross_encoder_reranker(arguments.reranker) if arguments.reranker else None
 
     methods = ["bm25", "bm25+names"]
     if vector_search is not None:
@@ -267,8 +452,15 @@ def main() -> int:
             records,
             aliases,
             vector_search=vector_search if uses_vectors else None,
+            reranker=reranker if method == "hybrid" else None,
+            multilingual_vectors=multilingual_vectors,
         )
-        result = measure(configure_method(service, method), records, arguments.label or method)
+        result = measure(
+            configure_method(service, method),
+            records,
+            arguments.label or method,
+            include_held_out=arguments.held_out,
+        )
         print_result(result)
         if arguments.record:
             RESULTS_DIRECTORY.mkdir(parents=True, exist_ok=True)

@@ -8,7 +8,12 @@ from retrieval import (
     evaluate_retrieval,
     query_terms,
 )
-from scheme_ingestion import SchemeRecord, build_chunks
+from scheme_ingestion import (
+    SchemeRecord,
+    build_chunks,
+    embedding_is_multilingual,
+    embedding_options,
+)
 
 
 def record_fixture(**overrides: object) -> SchemeRecord:
@@ -125,6 +130,34 @@ class QueryNormalizationTests(unittest.TestCase):
             ("scholarship", "student"),
         )
 
+    def test_spelling_variants_and_spoken_numbers_meet_in_one_form(self) -> None:
+        cases = {
+            "unorganised workers": "unorganized workers",
+            "labourers": "labourer",
+            "labor": "labour",
+            "instalments": "installment",
+            "after sixty": "after 60",
+        }
+        for spoken, written in cases.items():
+            with self.subTest(spoken=spoken):
+                self.assertEqual(query_terms(spoken), query_terms(written))
+
+
+class EmbeddingOptionsTests(unittest.TestCase):
+    def test_existing_model_keeps_its_plain_options(self) -> None:
+        self.assertEqual(
+            embedding_options("all-MiniLM-L6-v2"),
+            {"model_name": "all-MiniLM-L6-v2", "model_kwargs": {"local_files_only": True}},
+        )
+        self.assertFalse(embedding_is_multilingual("all-MiniLM-L6-v2"))
+
+    def test_e5_models_use_their_task_prefixes(self) -> None:
+        options = embedding_options("intfloat/multilingual-e5-small")
+
+        self.assertEqual(options["encode_kwargs"]["prompt"], "passage: ")
+        self.assertEqual(options["query_encode_kwargs"]["prompt"], "query: ")
+        self.assertTrue(embedding_is_multilingual("intfloat/multilingual-e5-small"))
+
 
 class SchemeSearchServiceTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -219,6 +252,100 @@ class SchemeSearchServiceTests(unittest.TestCase):
         self.assertFalse(response.rejected)
         self.assertEqual(response.evidence[0].scheme_id, "farmer-1")
         self.assertEqual(response.evidence[0].vector_score, 0.95)
+
+    def test_reranker_promotes_the_passage_it_reads_as_relevant(self) -> None:
+        def reranker(query: str, passages):
+            del query
+            return [1.0 if "Farmer" in passage else 0.0 for passage in passages]
+
+        plain = SchemeSearchService(self.chunks, min_confidence=0.15)
+        reranked = SchemeSearchService(self.chunks, reranker=reranker, min_confidence=0.15)
+        query = "support for students scholarship income"
+
+        self.assertEqual(plain.search(query).evidence[0].scheme_id, "scholarship-1")
+        response = reranked.search(query)
+        self.assertEqual(response.evidence[0].scheme_id, "farmer-1")
+        self.assertFalse(response.reranker_degraded)
+
+    def test_reranker_failure_keeps_the_hybrid_ranking(self) -> None:
+        def failing_reranker(query: str, passages):
+            del query, passages
+            raise RuntimeError("reranker unavailable")
+
+        def short_reranker(query: str, passages):
+            del query, passages
+            return [1.0]
+
+        for broken_reranker in (failing_reranker, short_reranker):
+            with self.subTest(reranker=broken_reranker.__name__):
+                service = SchemeSearchService(
+                    self.chunks,
+                    reranker=broken_reranker,
+                    min_confidence=0.15,
+                )
+                response = service.search("student scholarship")
+                self.assertFalse(response.rejected)
+                self.assertTrue(response.reranker_degraded)
+                self.assertEqual(response.evidence[0].scheme_id, "scholarship-1")
+
+    def test_only_multilingual_vectors_receive_the_original_script(self) -> None:
+        queries: list[str] = []
+
+        def vector_search(query: str, limit: int):
+            del limit
+            queries.append(query)
+            return ()
+
+        for multilingual in (False, True):
+            SchemeSearchService(
+                self.chunks,
+                vector_search=vector_search,
+                multilingual_vectors=multilingual,
+                min_confidence=0.15,
+            ).search("छात्रवृत्ति")
+
+        self.assertEqual(queries, ["scholarship", "छात्रवृत्ति"])
+
+    def test_scope_follows_whether_the_state_is_known(self) -> None:
+        shared = {
+            "ministry": "Housing Department",
+            "description": "Rural housing assistance for households.",
+            "tags": ["Housing"],
+            "categories": ["Housing"],
+            "eligibility_criteria": "The household must be rural.",
+            "benefits_details": "A construction grant is provided.",
+            "application_process": "Apply at the housing office.",
+        }
+        service = SchemeSearchService(
+            build_chunks(
+                (
+                    record_fixture(
+                        scheme_id="housing-all",
+                        slug="national-housing",
+                        name="Gramin Awas Yojana",
+                        states=["All"],
+                        **shared,
+                    ),
+                    record_fixture(
+                        scheme_id="housing-ka",
+                        slug="karnataka-housing",
+                        name="Grameena Vasati Yojana",
+                        states=["Karnataka"],
+                        **shared,
+                    ),
+                )
+            ),
+            min_confidence=0.15,
+        )
+
+        unknown = service.search("rural housing assistance")
+        known = service.search(
+            "rural housing assistance",
+            filters=SearchFilters(states=("Karnataka",)),
+        )
+
+        self.assertEqual(unknown.evidence[0].scheme_id, "housing-all")
+        self.assertEqual(known.evidence[0].scheme_id, "housing-ka")
 
     def test_vector_failure_degrades_to_lexical_search(self) -> None:
         def failing_vector_search(query: str, limit: int):

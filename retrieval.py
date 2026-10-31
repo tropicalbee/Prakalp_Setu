@@ -20,6 +20,11 @@ BM25_B = 0.75
 # Reciprocal Rank Fusion constant from Cormack et al., SIGIR 2009.
 RRF_K = 60
 NAME_MATCH_WEIGHT = 3.0
+# Unknown state favours schemes open everywhere; a known state favours its own schemes.
+SCOPE_MATCH_BONUS = 0.5 / RRF_K
+# A cross-encoder reads each pair on CPU, so it sees only the strongest candidates.
+RERANK_CANDIDATE_LIMIT = 50
+RERANK_WEIGHT = 3.0
 SCHEME_NAME_FIELD_WEIGHT = 3
 SCHEME_TAG_FIELD_WEIGHT = 2
 FILTERED_VECTOR_OVERSAMPLE = 5
@@ -77,6 +82,40 @@ _DOMAIN_TERM_ALIASES = {
     "healthcare": "health",
     "studies": "education",
     "studying": "education",
+    # Scheme text mixes British and American spellings, so both meet in one form.
+    "unorganised": "unorganized",
+    "organised": "organized",
+    "organisation": "organization",
+    "recognised": "recognized",
+    "authorised": "authorized",
+    "subsidised": "subsidized",
+    "hospitalisation": "hospitalization",
+    "hospitalised": "hospitalized",
+    "fertiliser": "fertilizer",
+    "mechanisation": "mechanization",
+    "mechanised": "mechanized",
+    "modernisation": "modernization",
+    "utilisation": "utilization",
+    "nationalised": "nationalized",
+    "specialised": "specialized",
+    "immunisation": "immunization",
+    "labor": "labour",
+    "laborer": "labourer",
+    "center": "centre",
+    "instalment": "installment",
+    "enrolment": "enrollment",
+    "enrol": "enroll",
+    "licence": "license",
+    "defense": "defence",
+    "counselling": "counseling",
+    "honor": "honour",
+    # Ages are written in digits in scheme text and often spoken as words.
+    "eighteen": "18",
+    "forty": "40",
+    "fifty": "50",
+    "sixty": "60",
+    "seventy": "70",
+    "eighty": "80",
     "पढ़ाई": "education",
     "शिक्षण": "education",
     "खेती": "agriculture",
@@ -538,6 +577,7 @@ class SearchResponse:
     rejected: bool
     rejection_reason: str | None
     vector_degraded: bool
+    reranker_degraded: bool = False
 
     def to_tool_payload(self) -> dict[str, object]:
         return {
@@ -546,6 +586,7 @@ class SearchResponse:
             "rejected": self.rejected,
             "rejection_reason": self.rejection_reason,
             "vector_degraded": self.vector_degraded,
+            "reranker_degraded": self.reranker_degraded,
             "evidence": [item.to_dict() for item in self.evidence],
         }
 
@@ -705,6 +746,7 @@ class SchemeNameIndex:
 
 
 VectorSearch = Callable[[str, int], Sequence[VectorCandidate]]
+Reranker = Callable[[str, Sequence[str]], Sequence[float]]
 
 
 def _candidate_key(
@@ -720,6 +762,12 @@ def _candidate_key(
     )
 
 
+def _english_query(query: str, terms: Sequence[str]) -> str:
+    """English-only models read non-Latin text through its aliases."""
+
+    return query if query.isascii() else " ".join(terms)
+
+
 def _bounded_score(value: float) -> float:
     if not math.isfinite(value):
         return 0.0
@@ -732,16 +780,27 @@ class _Candidate:
     metadata: Mapping[str, MetadataValue]
     lexical_raw: float = 0.0
     lexical_rank: int | None = None
+    profile_rank: int | None = None
     vector_score: float = 0.0
     vector_rank: int | None = None
+    rerank_rank: int | None = None
 
     @property
     def fused_score(self) -> float:
-        return sum(
+        score = sum(
             1 / (RRF_K + rank)
             for rank in (self.lexical_rank, self.vector_rank)
             if rank is not None
         )
+        if self.rerank_rank is not None:
+            score += RERANK_WEIGHT / (RRF_K + self.rerank_rank)
+        return score
+
+    @property
+    def profile_score(self) -> float:
+        """Strength of the scheme as a whole, which never reorders its passages."""
+
+        return 1 / (RRF_K + self.profile_rank) if self.profile_rank is not None else 0.0
 
 
 def _evidence(
@@ -780,6 +839,8 @@ class SchemeSearchService:
         chunks: Sequence[SchemeChunk],
         *,
         vector_search: VectorSearch | None = None,
+        reranker: Reranker | None = None,
+        multilingual_vectors: bool = False,
         min_confidence: float = DEFAULT_MIN_CONFIDENCE,
         candidate_limit: int = DEFAULT_CANDIDATE_LIMIT,
     ) -> None:
@@ -788,7 +849,13 @@ class SchemeSearchService:
         if candidate_limit < 1:
             raise ValueError("candidate_limit must be positive")
         self._lexical_index = LexicalIndex(chunks)
+        # One short document per scheme, so a long FAQ passage cannot outrank what a scheme is for.
+        self._profile_index = LexicalIndex(
+            [chunk for chunk in chunks if chunk.metadata.get("section") == "overview"] or chunks
+        )
         self._vector_search = vector_search
+        self._reranker = reranker
+        self._multilingual_vectors = multilingual_vectors
         self._min_confidence = min_confidence
         self._candidate_limit = candidate_limit
         self._chunks_by_scheme: dict[str, list[SchemeChunk]] = defaultdict(list)
@@ -875,8 +942,7 @@ class SchemeSearchService:
     ) -> tuple[Sequence[VectorCandidate], bool]:
         if self._vector_search is None:
             return (), False
-        # The embedding model is English-only, so non-Latin text searches by its aliases.
-        vector_query = query if query.isascii() else " ".join(terms)
+        vector_query = query if self._multilingual_vectors else _english_query(query, terms)
         fetch_limit = self._candidate_limit
         if filters.narrows_results:
             fetch_limit *= FILTERED_VECTOR_OVERSAMPLE
@@ -884,6 +950,34 @@ class SchemeSearchService:
             return self._vector_search(vector_query, fetch_limit), False
         except Exception:
             return (), True
+
+    def _rerank(
+        self,
+        query: str,
+        terms: Sequence[str],
+        candidates: Iterable[_Candidate],
+    ) -> bool:
+        """Rank the strongest candidates by content; return True if the reranker failed."""
+
+        if self._reranker is None:
+            return False
+        pool = sorted(
+            candidates,
+            key=lambda item: -(item.fused_score + item.profile_score),
+        )[:RERANK_CANDIDATE_LIMIT]
+        try:
+            scores = self._reranker(
+                _english_query(query, terms),
+                [candidate.page_content for candidate in pool],
+            )
+            if len(scores) != len(pool):
+                raise ValueError("reranker must return one score per passage")
+        except Exception:
+            return True
+        order = sorted(range(len(pool)), key=lambda index: -float(scores[index]))
+        for rank, index in enumerate(order, start=1):
+            pool[index].rerank_rank = rank
+        return False
 
     def search(
         self,
@@ -920,6 +1014,19 @@ class SchemeSearchService:
                 lexical_raw=match.score,
                 lexical_rank=rank,
             )
+
+        profile_matches = self._profile_index.search(
+            searched_terms,
+            filters=selected_filters,
+            limit=self._candidate_limit,
+        )
+        for rank, match in enumerate(profile_matches, start=1):
+            key = _candidate_key(match.chunk.page_content, match.chunk.metadata)
+            candidate = candidates.setdefault(
+                key,
+                _Candidate(page_content=match.chunk.page_content, metadata=match.chunk.metadata),
+            )
+            candidate.profile_rank = rank
 
         vector_matches, vector_degraded = self._vector_candidates(
             normalized_query,
@@ -979,16 +1086,19 @@ class SchemeSearchService:
                 vector_degraded=vector_degraded,
             )
 
-        return self._ranked_response(
+        reranker_degraded = self._rerank(normalized_query, terms, candidates.values())
+        response = self._ranked_response(
             normalized_query,
             terms,
             candidates.values(),
             name_scores=name_scores,
             name_boosts=name_boosts,
             requested_section=requested_section,
+            state_known=bool(selected_filters.states),
             limit=limit,
             vector_degraded=vector_degraded,
         )
+        return replace(response, reranker_degraded=reranker_degraded)
 
     def _ranked_response(
         self,
@@ -999,6 +1109,7 @@ class SchemeSearchService:
         name_scores: Mapping[str, float],
         name_boosts: Mapping[str, float],
         requested_section: str,
+        state_known: bool,
         limit: int,
         vector_degraded: bool,
     ) -> SearchResponse:
@@ -1007,6 +1118,7 @@ class SchemeSearchService:
         scheme_scores: Counter[str] = Counter()
         for candidate in candidates:
             scheme_id = str(candidate.metadata.get("scheme_id", ""))
+            scheme_scores[scheme_id] += candidate.profile_score
             coverage = self._coverage(terms, candidate)
             confidence = coverage
             if vector_active:
@@ -1045,7 +1157,12 @@ class SchemeSearchService:
                 item.reranker_score / (position + 1)
                 for position, item in enumerate(evidence[:3])
             )
-            scheme_scores[scheme_id] = support + name_boosts.get(scheme_id, 0.0)
+            scheme_scores[scheme_id] += support + name_boosts.get(scheme_id, 0.0)
+            nationwide = "all" in {
+                _normalized_text(state) for state in evidence[0].applicable_states
+            }
+            if nationwide != state_known:
+                scheme_scores[scheme_id] += SCOPE_MATCH_BONUS
 
         ranked_schemes = sorted(
             by_scheme,
