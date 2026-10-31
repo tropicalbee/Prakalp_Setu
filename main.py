@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ from pydantic import BaseModel
 from dotenv import load_dotenv
 
 # Rate Limiting (SlowAPI)
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from fastapi.responses import StreamingResponse, JSONResponse
@@ -45,6 +46,7 @@ from api_contracts import (
     application_result,
     ChatRequest,
     StorageConsent,
+    StatusStage,
     SupportedLocale,
     encode_sse,
     eligibility_result,
@@ -59,7 +61,13 @@ from retrieval import (
     SchemeSearchService,
     VectorCandidate,
 )
-from scheme_ingestion import build_chunks, load_runtime_index_config, load_schemes
+from scheme_ingestion import (
+    build_chunks,
+    index_version,
+    load_runtime_index_config,
+    load_schemes,
+    select_runtime_index_path,
+)
 from session_security import (
     SessionAuthenticationError,
     SessionIdentity,
@@ -73,7 +81,9 @@ from firebase_admin import credentials, firestore
 
 # 1. Setup Environment and API
 load_dotenv()
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("prakalp_setu")
+production_mode = os.getenv("APP_ENV", "").strip().lower() in {"prod", "production"}
 provider_io_settings = ProviderIOSettings.from_environment()
 privacy_settings = PrivacySettings.from_environment()
 project_root = Path(__file__).resolve().parent
@@ -93,10 +103,32 @@ async def lifespan(application: FastAPI):
         yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(
+    lifespan=lifespan,
+    docs_url=None if production_mode else "/docs",
+    redoc_url=None if production_mode else "/redoc",
+    openapi_url=None if production_mode else "/openapi.json",
+)
 
-# 2. Setup Rate Limiter (Limits by user's IP address)
-limiter = Limiter(key_func=get_remote_address)
+
+def rate_limit_key(request: Request) -> str:
+    """Limit each session, so people behind one network do not share a quota."""
+
+    try:
+        identity = session_signer.authenticate_header(request.headers.get("Authorization"))
+    except SessionAuthenticationError:
+        return get_remote_address(request)
+    return f"session:{identity.owner_id}"
+
+
+# A one-question-at-a-time intake takes several quick replies, so a chat limit
+# must allow a normal conversation while still stopping automated abuse.
+CHAT_RATE_LIMIT = os.getenv("CHAT_RATE_LIMIT", "30/minute")
+TRANSCRIBE_RATE_LIMIT = os.getenv("TRANSCRIBE_RATE_LIMIT", "10/minute")
+RATE_LIMIT_RETRY_SECONDS = 60
+
+# 2. Setup Rate Limiter
+limiter = Limiter(key_func=rate_limit_key)
 app.state.limiter = limiter
 
 # Custom Rate Limit Error Message
@@ -104,8 +136,24 @@ app.state.limiter = limiter
 async def custom_rate_limit_handler(request: Request, exc: RateLimitExceeded):
     return JSONResponse(
         status_code=429,
-        content={"error": "You are sending messages too fast. Please wait a minute before trying again."}
+        content={"detail": "Too many requests.", "retry_after": RATE_LIMIT_RETRY_SECONDS},
+        headers={"Retry-After": str(RATE_LIMIT_RETRY_SECONDS)},
     )
+
+MULTIPART_OVERHEAD_BYTES = 64 * 1024
+
+
+# FastAPI reads the whole form before an endpoint runs, so the size check belongs here.
+# It sits inside the CORS layer, so the browser can read the rejection.
+@app.middleware("http")
+async def reject_oversized_audio(request: Request, call_next):
+    declared_length = request.headers.get("Content-Length", "")
+    if request.url.path == "/transcribe" and declared_length.isdigit() and (
+        int(declared_length) > provider_io_settings.audio_max_bytes + MULTIPART_OVERHEAD_BYTES
+    ):
+        return JSONResponse(status_code=413, content={"detail": "Audio upload is too large."})
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -113,14 +161,23 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Retry-After"],
 )
 
 logger.info("Booting Prakalp Setu with streaming and rate limiting")
 
-# 3. Initialize Firebase (Ensure firebase_key.json is in this exact folder)
+# 3. Initialize Firebase
 db = None
+firebase_credentials_path = Path(
+    os.getenv(
+        "FIREBASE_CREDENTIALS_PATH",
+        "prakalp-setu-firebase-adminsdk-fbsvc-ce8a4eaf5b.json",
+    )
+)
+if not firebase_credentials_path.is_absolute():
+    firebase_credentials_path = project_root / firebase_credentials_path
 try:
-    cred = credentials.Certificate("prakalp-setu-firebase-adminsdk-fbsvc-ce8a4eaf5b.json")
+    cred = credentials.Certificate(str(firebase_credentials_path))
     firebase_admin.initialize_app(cred)
     db = firestore.client()
     logger.info("Firebase connection initialized")
@@ -132,6 +189,7 @@ def save_chat_to_firebase(
     identity: SessionIdentity,
     user_message: str,
     ai_message: str,
+    expires_at: float,
 ) -> bool:
     if db is None:
         return False
@@ -139,6 +197,8 @@ def save_chat_to_firebase(
         chat_ref = db.collection("chats").document(identity.conversation_id)
         chat_ref.set({
             "owner_id": identity.owner_id,
+            # Firestore TTL policies read this field to enforce the same retention.
+            "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc),
             "messages": firestore.ArrayUnion([
                 {"role": "user", "content": user_message},
                 {"role": "bot", "content": ai_message}
@@ -149,16 +209,48 @@ def save_chat_to_firebase(
         logger.warning("Chat persistence failed")
         return False
 
-# 4. Connect the Vector Database
+
+def delete_chat_from_firebase(conversation_id: str) -> bool:
+    """Remove the cloud copy. Returns False when it may still exist."""
+
+    if db is None:
+        logger.warning("Firestore is unavailable, so a mirrored chat was not deleted")
+        return False
+    try:
+        db.collection("chats").document(conversation_id).delete(
+            timeout=provider_io_settings.firestore_timeout_seconds,
+        )
+        return True
+    except Exception:
+        logger.warning("Firestore chat deletion failed")
+        return False
+
+
+async def purge_expired_conversations() -> None:
+    expired_mirrors = await conversation_store.aexpired_persistent_ids()
+    for conversation_id in expired_mirrors:
+        await anyio.to_thread.run_sync(delete_chat_from_firebase, conversation_id)
+    await conversation_store.apurge_expired()
+
+
+# 4. Connect the Scheme Index
 conversation_store = ConversationStore(
     state_database,
     run_lease_seconds=provider_io_settings.chat_run_timeout_seconds + 30,
 )
 checkpoint_saver = SqliteCheckpointSaver(state_database)
 legacy_index_path = project_root / "scheme_db"
-configured_index_path = Path(os.getenv("SCHEME_DB_PATH", str(legacy_index_path)))
-if not configured_index_path.is_absolute():
-    configured_index_path = project_root / configured_index_path
+scheme_records, scheme_validation = load_schemes(project_root / "ultimate_schemes.json")
+dataset_index_version = index_version(
+    scheme_records,
+    scheme_id_aliases=scheme_validation.scheme_id_aliases,
+)
+configured_index_path = select_runtime_index_path(
+    os.getenv("SCHEME_DB_PATH"),
+    project_root=project_root,
+    expected_version=dataset_index_version,
+    legacy_index_path=legacy_index_path,
+)
 index_config = load_runtime_index_config(
     configured_index_path,
     legacy_index_path=legacy_index_path,
@@ -178,6 +270,20 @@ if (
     and vectorstore._collection.count() != index_config.expected_document_count
 ):
     raise RuntimeError("scheme index document count does not match its manifest")
+# The legacy index stores no scheme identity, so its hits can never be cited.
+vector_search_enabled = index_config.expected_document_count is not None
+active_index_name = index_config.index_path.name
+logger.info(
+    "Scheme index selected index=%s hybrid=%s",
+    active_index_name,
+    vector_search_enabled,
+)
+if not vector_search_enabled:
+    logger.warning(
+        "Vector search is off: index %s has no manifest. Build %s with rebuild_db.py --build.",
+        active_index_name,
+        dataset_index_version,
+    )
 
 
 def vector_search(query: str, limit: int) -> tuple[VectorCandidate, ...]:
@@ -192,29 +298,43 @@ def vector_search(query: str, limit: int) -> tuple[VectorCandidate, ...]:
     )
 
 
-scheme_records, scheme_validation = load_schemes(project_root / "ultimate_schemes.json")
 search_chunks = build_chunks(
     scheme_records,
     scheme_id_aliases=scheme_validation.alias_map,
 )
 scheme_search_service = SchemeSearchService(
     search_chunks,
-    vector_search=vector_search,
+    vector_search=vector_search if vector_search_enabled else None,
 )
 
 
-llm = ChatGroq(
-    model=provider_io_settings.groq_model,
-    temperature=0,
-    timeout=provider_io_settings.model_timeout_seconds,
-    max_retries=1,
-)
+def groq_client(model: str, *, max_tokens: int) -> ChatGroq:
+    # Reasoning models spend tokens on hidden thinking, which counts against rate limits.
+    options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
+    return ChatGroq(
+        model=model,
+        temperature=0,
+        max_tokens=max_tokens,
+        timeout=provider_io_settings.model_timeout_seconds,
+        max_retries=1,
+        **options,
+    )
+
+
+llm = groq_client(provider_io_settings.groq_model, max_tokens=900)
+
+
+router_llm = groq_client(
+    provider_io_settings.groq_router_model,
+    max_tokens=400,
+).bind(response_format={"type": "json_object"})
 
 
 orchestrator = BoundedOrchestrator(
     llm,
     scheme_search_service,
     checkpointer=checkpoint_saver,
+    router_model=router_llm,
 )
 
 class AnonymousSessionResponse(BaseModel):
@@ -240,6 +360,21 @@ def require_session(request: Request) -> SessionIdentity:
 SessionDependency = Annotated[SessionIdentity, Depends(require_session)]
 
 
+@app.get("/health")
+async def health() -> dict[str, object]:
+    """Report readiness without exposing configuration values."""
+
+    return {
+        "status": "ok",
+        "index": active_index_name,
+        "hybrid_search": vector_search_enabled,
+        "documents": len(search_chunks),
+        "answer_model": provider_io_settings.groq_model,
+        "router_model": provider_io_settings.groq_router_model,
+        "cloud_mirror": db is not None,
+    }
+
+
 async def authorize_conversation(
     identity: SessionIdentity,
     conversation_id: str,
@@ -261,7 +396,7 @@ async def create_anonymous_session(
     request: Request,
     response: Response,
 ) -> AnonymousSessionResponse:
-    await conversation_store.apurge_expired()
+    await purge_expired_conversations()
     issued_session = session_signer.issue()
     now = datetime.now(timezone.utc).timestamp()
     if body.storage_consent == StorageConsent.PERSISTENT:
@@ -293,7 +428,7 @@ async def create_anonymous_session(
         key="prakalp_resume",
         value=resume_session.token,
         httponly=True,
-        secure=request.url.scheme == "https" or os.getenv("APP_ENV", "").lower() in {"prod", "production"},
+        secure=request.url.scheme == "https" or production_mode,
         samesite="lax",
         path=f"/sessions/{issued_session.identity.conversation_id}/resume",
         max_age=int(data_expires_at - now) if body.storage_consent == StorageConsent.PERSISTENT else None,
@@ -362,9 +497,19 @@ async def restore_conversation(
         headers={"Cache-Control": "no-store"},
     )
 
-# 9. The STREAMING Chat Endpoint (Rate limited to 5 requests per minute)
+# Each graph node that takes noticeable time announces itself to the client.
+_NODE_STATUS_STAGES: dict[str, StatusStage] = {
+    "route": "searching",
+    "retrieve": "checking",
+    "assess": "writing",
+    "application": "writing",
+}
+
+
+# 9. The Chat Endpoint. Events are typed SSE. Answer text is sent once it has passed
+# the grounding check, so a rejected draft is never shown or saved.
 @app.post("/chat")
-@limiter.limit("5/minute")
+@limiter.limit(CHAT_RATE_LIMIT)
 async def chat_endpoint(
     body: ChatRequest,
     request: Request,
@@ -434,9 +579,11 @@ async def chat_endpoint(
             },
         )
         turn_finished = False
+        started_at = time.monotonic()
         try:
+            result: dict[str, object] = {}
             with anyio.fail_after(provider_io_settings.chat_run_timeout_seconds):
-                result = await orchestrator.graph.ainvoke(
+                async for mode, chunk in orchestrator.graph.astream(
                     orchestrator.initial_state(
                         message=safe_message,
                         locale=body.locale,
@@ -444,14 +591,29 @@ async def chat_endpoint(
                         request_id=body.request_id,
                     ),
                     config=config,
-                )
+                    stream_mode=["updates", "values"],
+                ):
+                    if mode == "values":
+                        result = chunk
+                        continue
+                    for node in chunk:
+                        stage = _NODE_STATUS_STAGES.get(node)
+                        if stage is not None:
+                            yield encode_sse(
+                                "status",
+                                {
+                                    "run_id": run_id,
+                                    "stage": stage,
+                                    "message": localized_status(body.locale, stage),
+                                },
+                            )
             full_ai_response = final_response_text(result)
             if not full_ai_response:
                 raise RuntimeError("agent returned no user-visible response")
 
             sources = retrieval_sources(result)
             structured_result: dict[str, object] = {}
-            if result.get("intent") == "eligibility_navigation":
+            if result.get("intent") in {"eligibility_navigation", "scheme_discovery"}:
                 eligibility = eligibility_result(result)
                 if eligibility is not None:
                     structured_result["eligibility"] = eligibility
@@ -469,14 +631,14 @@ async def chat_endpoint(
                 result=structured_result,
             )
             turn_finished = True
-            mirrored = False
-            if privacy.storage_mode == StorageConsent.PERSISTENT.value:
-                mirrored = await anyio.to_thread.run_sync(
-                    save_chat_to_firebase,
-                    identity,
-                    safe_message,
-                    full_ai_response,
-                )
+            logger.info(
+                "Chat run finished run_id=%s intent=%s nodes=%s evidence=%d elapsed_ms=%d",
+                run_id,
+                result.get("intent"),
+                ",".join(str(item.get("node")) for item in result.get("trace", [])[-6:]),
+                len(sources),
+                (time.monotonic() - started_at) * 1000,
+            )
             yield encode_sse("token", {"text": full_ai_response})
             yield encode_sse("sources", {"items": list(sources)})
             yield encode_sse(
@@ -489,6 +651,17 @@ async def chat_endpoint(
                     **structured_result,
                 },
             )
+            # The reply is already visible, so a slow mirror cannot delay it.
+            mirrored = False
+            if privacy.storage_mode == StorageConsent.PERSISTENT.value:
+                with anyio.CancelScope(shield=True):
+                    mirrored = await anyio.to_thread.run_sync(
+                        save_chat_to_firebase,
+                        identity,
+                        safe_message,
+                        full_ai_response,
+                        privacy.expires_at,
+                    )
             yield encode_sse(
                 "done",
                 {
@@ -612,15 +785,24 @@ async def delete_conversation(
 ) -> Response:
     del request
     await authorize_conversation(identity, conversation_id)
+    privacy = await conversation_store.aget_privacy(conversation_id, identity.owner_id)
+    if privacy.storage_mode == StorageConsent.PERSISTENT.value and db is not None:
+        # The cloud copy goes first, so a failure can be retried with the session intact.
+        deleted = await anyio.to_thread.run_sync(delete_chat_from_firebase, conversation_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=503,
+                detail="The saved copy could not be deleted. Please try again.",
+            )
     await conversation_store.adelete_conversation(
         conversation_id,
         identity.owner_id,
     )
     return Response(status_code=204)
 
-# 10. The Sarvam Voice Transcription Endpoint (Rate limited to 5 requests per minute)
+# 10. The Sarvam Voice Transcription Endpoint
 @app.post("/transcribe")
-@limiter.limit("5/minute")
+@limiter.limit(TRANSCRIBE_RATE_LIMIT)
 async def transcribe_audio(
     request: Request,
     identity: SessionDependency,

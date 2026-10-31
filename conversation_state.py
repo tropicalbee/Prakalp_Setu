@@ -898,6 +898,19 @@ class ConversationStore:
         with self._database.connection(write=True) as connection:
             self._delete_conversation_rows(connection, conversation_id)
 
+    def expired_persistent_ids(self) -> tuple[str, ...]:
+        """Expired chats that may have a cloud copy to remove before local purge."""
+
+        with self._database.connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT conversation_id FROM conversations
+                WHERE expires_at <= ? AND storage_mode = 'persistent'
+                """,
+                (self._clock(),),
+            ).fetchall()
+        return tuple(str(row["conversation_id"]) for row in rows)
+
     def purge_expired(self) -> int:
         with self._database.connection(write=True) as connection:
             rows = connection.execute(
@@ -974,6 +987,9 @@ class ConversationStore:
             conversation_id,
             owner_id,
         )
+
+    async def aexpired_persistent_ids(self) -> tuple[str, ...]:
+        return await anyio.to_thread.run_sync(self.expired_persistent_ids)
 
     async def apurge_expired(self) -> int:
         return await anyio.to_thread.run_sync(self.purge_expired)
