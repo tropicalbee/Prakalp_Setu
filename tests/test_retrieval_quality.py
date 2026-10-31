@@ -5,6 +5,7 @@ from eligibility import assess_eligibility, extract_profile_facts
 from api_contracts import SupportedLocale
 from evaluate_retrieval_quality import (
     GOLDEN_CASES,
+    MISSPELLED_NAME_CASES,
     NAMED_SCHEME_CASES,
     OUT_OF_SCOPE_CASES,
     PARAPHRASE_DEV_CASES,
@@ -55,9 +56,25 @@ class RealDatasetRetrievalTests(unittest.TestCase):
                 self.assertIsNotNone(self.service.scheme_name_match(message))
 
     def test_general_questions_do_not_look_like_scheme_names(self) -> None:
-        for message in ("what is the capital of France", "write a poem about the rain"):
+        for message in (
+            "what is the capital of France",
+            "write a poem about the rain",
+            "capital of india",
+            "good morning",
+            "how to bake a cake",
+        ):
             with self.subTest(message=message):
                 self.assertIsNone(self.service.scheme_name_match(message))
+
+    def test_common_words_never_reach_the_trigram_fallback(self) -> None:
+        for message in ("old age pension", "widow pension", "kisan credit card"):
+            with self.subTest(message=message):
+                self.assertEqual(self.service._name_index._misspelled_matches(message), [])
+
+    def test_misspelled_scheme_names_are_found(self) -> None:
+        scores = measure_paraphrases(self.service, self.records, MISSPELLED_NAME_CASES)
+        self.assertEqual(scores["found"], 14)
+        self.assertGreaterEqual(scores["first"], 12)
 
     def test_every_eligibility_section_can_be_assessed(self) -> None:
         facts = extract_profile_facts(["I am 25"], run_id="dataset-scan")

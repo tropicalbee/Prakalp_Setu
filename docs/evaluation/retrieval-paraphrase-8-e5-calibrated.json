@@ -1,0 +1,152 @@
+{
+  "method": "paraphrase-8-e5-calibrated",
+  "recorded_at": "2026-10-31T15:58:00+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.667,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 0.786,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.909,
+      "mean_reciprocal_rank": 0.907,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "paraphrase_sets": {
+    "dev": {
+      "cases": 14,
+      "found": 12,
+      "first": 10,
+      "mrr": 0.756,
+      "misses": [
+        {
+          "query": "loan to start a small business without collateral",
+          "rejected": false,
+          "got": [
+            "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees",
+            "Micro Finance Scheme (GNDTDC)",
+            "Term Loan Scheme (GNDTDC)"
+          ]
+        },
+        {
+          "query": "help for carpenters, blacksmiths and other traditional artisans",
+          "rejected": false,
+          "got": [
+            "Financial Assistance to Traditional Artisans (Panchavrutthi Scheme)",
+            "National Handicrafts Development Programme: Direct Benefit to Artisans - Supports to Artisans in Indigent Circumstances",
+            "Viswakarma Pension Scheme"
+          ]
+        }
+      ]
+    },
+    "indian_languages": {
+      "cases": 10,
+      "found": 1,
+      "first": 1,
+      "mrr": 0.1,
+      "misses": [
+        {
+          "query": "गरीब परिवारों के लिए अस्पताल में मुफ्त इलाज",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "গর্ভবতী মহিলাদের প্রথম সন্তানের জন্য আর্থিক সহায়তা",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ஏழை பெண்களுக்கு இலவச சமையல் எரிவாயு இணைப்பு",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "వరద లేదా కరువు వల్ల పంట నష్టపోతే బీమా",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "अतिशय कमी वार्षिक हप्त्यात अपघात विमा",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "തെരുവ് കച്ചവടക്കാർക്ക് പ്രവർത്തന മൂലധന വായ്പ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ਅਸੰਗਠਿਤ ਖੇਤਰ ਦੇ ਲੋਕਾਂ ਲਈ ਸੱਠ ਸਾਲ ਤੋਂ ਬਾਅਦ ਪੈਨਸ਼ਨ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ବିନା ବନ୍ଧକରେ ଛୋଟ ବ୍ୟବସାୟ ଆରମ୍ଭ କରିବା ପାଇଁ ଋଣ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "পৰিয়ালৰ মূল উপাৰ্জনকাৰীৰ মৃত্যু হ'লে ধন সাহায্য",
+          "rejected": true,
+          "got": []
+        }
+      ]
+    },
+    "misspelled_names": {
+      "cases": 14,
+      "found": 14,
+      "first": 13,
+      "mrr": 0.964,
+      "misses": []
+    }
+  },
+  "hit_at_1": 0.9,
+  "latency_ms": {
+    "median": 246.1,
+    "max": 527.2
+  },
+  "misses": [
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees",
+        "Micro Finance Scheme (GNDTDC)",
+        "Term Loan Scheme (GNDTDC)"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Jharkhand Sports Excellence Cash Award Scheme to Players"
+      ]
+    }
+  ]
+}

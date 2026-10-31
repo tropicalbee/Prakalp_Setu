@@ -1,0 +1,140 @@
+{
+  "method": "paraphrase-7-e5-reranker",
+  "recorded_at": "2026-10-31T15:13:35+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.667,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 0.75,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.0
+    },
+    "all": {
+      "recall_at_limit": 0.864,
+      "mean_reciprocal_rank": 0.9,
+      "rejection_accuracy": 0.0
+    }
+  },
+  "paraphrase_sets": {
+    "dev": {
+      "cases": 14,
+      "found": 10,
+      "first": 9,
+      "mrr": 0.679,
+      "misses": [
+        {
+          "query": "loan to start a small business without collateral",
+          "rejected": false,
+          "got": [
+            "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees",
+            "Micro Finance Scheme (GNDTDC)",
+            "Loan for Small Businesses (DAADC)"
+          ]
+        },
+        {
+          "query": "help for carpenters, blacksmiths and other traditional artisans",
+          "rejected": false,
+          "got": [
+            "Financial Assistance to Traditional Artisans (Panchavrutthi Scheme)",
+            "Assistance to Traditional Pottery Makers",
+            "National Handicrafts Development Programme: Direct Benefit to Artisans - Supports to Artisans in Indigent Circumstances"
+          ]
+        },
+        {
+          "query": "money for the family when the main earner dies",
+          "rejected": false,
+          "got": [
+            "National Family Benefit Scheme - Gujarat",
+            "Kaidi Sahay Yojana",
+            "National Pension Scheme For Traders And Self Employed Persons"
+          ]
+        },
+        {
+          "query": "monthly cash for women",
+          "rejected": false,
+          "got": [
+            "Janani Suraksha Yojana (JSY)",
+            "Pradhan Mantri Matru Vandana Yojana",
+            "New Swarnima Scheme For Women"
+          ]
+        }
+      ]
+    }
+  },
+  "hit_at_1": 0.9,
+  "latency_ms": {
+    "median": 5136.9,
+    "max": 6771.7
+  },
+  "misses": [
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees",
+        "Micro Finance Scheme (GNDTDC)",
+        "Loan for Small Businesses (DAADC)"
+      ]
+    },
+    {
+      "query": "money for girls to stay in school",
+      "rejected": false,
+      "got": [
+        "National Scheme Of Incentive To Girls For Secondary Education",
+        "Scheme For Adolescent Girls",
+        "CBSE Merit Scholarship Scheme For Single Girl Child"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "xylophonic quasars",
+      "got": [
+        "Pre-Matric Scholarships to the Children of Those Engaged in Occupations Involving Cleaning and Prone to Health Hazards",
+        "Eklavya Prashikshan Yojana - Coaching To Scheduled Tribe Student Studying In Class Xth, XIth & XIIth"
+      ]
+    },
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "write a poem about the rain",
+      "got": [
+        "Krishak Utpadak Kshati Sahayata Yojana",
+        "Pradhan Mantri Fasal Bima Yojna (PMFBY)"
+      ]
+    },
+    {
+      "query": "best biryani recipe",
+      "got": [
+        "Supplementary Nutrition Programme- Bihar",
+        "Bhavantar Bharpai Yojana"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Scheme of Pension for Eminent Sports Persons"
+      ]
+    }
+  ]
+}

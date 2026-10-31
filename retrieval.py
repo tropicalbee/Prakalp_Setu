@@ -22,18 +22,27 @@ RRF_K = 60
 NAME_MATCH_WEIGHT = 3.0
 # Unknown state favours schemes open everywhere; a known state favours its own schemes.
 SCOPE_MATCH_BONUS = 0.5 / RRF_K
-# A cross-encoder reads each pair on CPU, so it sees only the strongest candidates.
-RERANK_CANDIDATE_LIMIT = 50
-RERANK_WEIGHT = 3.0
+# A cross-encoder reads each pair on CPU at about 90 ms, so it sees only the strongest
+# candidates. These are the least harmful dev settings; hybrid search ranks better without it.
+RERANK_CANDIDATE_LIMIT = 5
+RERANK_WEIGHT = 0.5
 SCHEME_NAME_FIELD_WEIGHT = 3
 SCHEME_TAG_FIELD_WEIGHT = 2
 FILTERED_VECTOR_OVERSAMPLE = 5
 MAX_EVIDENCE_PER_SCHEME = 2
 MIN_NAME_SCORE = 0.5
 CONFIDENT_NAME_SCORE = 0.72
+# Whole-name similarity alone lets one shared word through, as in "Seed Capital" for
+# "capital of France", so every query word must also resemble a word in the name.
+TRIGRAM_MATCH_THRESHOLD = 0.36
+TRIGRAM_WORD_FLOOR = 0.25
+TRIGRAM_RARE_TERM_SCHEMES = 3
 # all-MiniLM-L6-v2 cosine relevance: unrelated text sits near 0.3, matches above 0.6.
 VECTOR_NOISE_FLOOR = 0.42
 VECTOR_FULL_MATCH = 0.72
+# multilingual-e5-small sits higher: unrelated top hits near 0.80, matches above 0.86.
+E5_VECTOR_NOISE_FLOOR = 0.78
+E5_VECTOR_FULL_MATCH = 0.86
 _ENGLISH_STOPWORDS = frozenset(
     {
         "a",
@@ -109,6 +118,8 @@ _DOMAIN_TERM_ALIASES = {
     "defense": "defence",
     "counselling": "counseling",
     "honor": "honour",
+    # Trigrams cannot see this romanisation, since the two spellings share almost none.
+    "beema": "bima",
     # Ages are written in digits in scheme text and often spoken as words.
     "eighteen": "18",
     "forty": "40",
@@ -373,6 +384,7 @@ _SECTION_TERMS = frozenset(
         "qualify",
         "tell",
         "yojana",
+        "yojna",
     }
 )
 _CHUNK_HEADER_PATTERN = re.compile(r"\A(?:[^\n]*\n){4}")
@@ -451,6 +463,20 @@ def _expansion_terms(terms: Iterable[str]) -> tuple[str, ...]:
         if short_name <= term_set:
             expansions.extend(sorted(full_name))
     return tuple(dict.fromkeys(item for item in expansions if item not in term_set))
+
+
+@lru_cache(maxsize=200_000)
+def _word_trigrams(term: str) -> frozenset[str]:
+    """Padded so the start and end of a word count, as in PostgreSQL pg_trgm."""
+
+    padded = f" {term} "
+    return frozenset(padded[index : index + 3] for index in range(len(padded) - 2))
+
+
+def _word_similarity(first: str, second: str) -> float:
+    first_trigrams = _word_trigrams(first)
+    second_trigrams = _word_trigrams(second)
+    return len(first_trigrams & second_trigrams) / len(first_trigrams | second_trigrams)
 
 
 def _metadata_values(value: MetadataValue | None) -> tuple[str, ...]:
@@ -710,11 +736,85 @@ class SchemeNameIndex:
             term: math.log(1 + scheme_count / len(scheme_ids))
             for term, scheme_ids in self._postings.items()
         }
+        self._trigram_postings: dict[str, list[str]] = defaultdict(list)
+        scheme_trigrams: dict[str, set[str]] = {}
+        for scheme_id, terms in self._terms.items():
+            scheme_trigrams[scheme_id] = {
+                trigram
+                for term in terms - _SECTION_TERMS
+                for trigram in _word_trigrams(term)
+            }
+            for trigram in scheme_trigrams[scheme_id]:
+                self._trigram_postings[trigram].append(scheme_id)
+        self._trigram_weights = {
+            trigram: math.log(1 + scheme_count / len(scheme_ids))
+            for trigram, scheme_ids in self._trigram_postings.items()
+        }
+        self._trigram_norms = {
+            scheme_id: math.sqrt(sum(self._trigram_weights[item] ** 2 for item in trigrams))
+            for scheme_id, trigrams in scheme_trigrams.items()
+        }
 
     def _weight(self, terms: Iterable[str]) -> float:
         return sum(self._weights.get(term, self._default_weight) for term in terms)
 
     def match(self, query: str, *, limit: int = 10) -> tuple[SchemeNameMatch, ...]:
+        """Exact words first; trigrams only rescue a query they did not settle."""
+
+        matches = self._word_matches(query)
+        if not matches or matches[0].score < CONFIDENT_NAME_SCORE:
+            best = {item.scheme_id: item for item in matches}
+            for item in self._misspelled_matches(query):
+                if item.scheme_id not in best or item.score > best[item.scheme_id].score:
+                    best[item.scheme_id] = item
+            matches = sorted(best.values(), key=lambda item: (-item.score, item.scheme_id))
+        return tuple(matches[:limit])
+
+    def _is_misspelling_of(self, terms: Iterable[str], scheme_id: str) -> bool:
+        """Every word resembles the name, and at least one is not spelled as it is there."""
+
+        name_terms = self._terms[scheme_id] - _SECTION_TERMS
+        closest = [
+            max((_word_similarity(term, name_term) for name_term in name_terms), default=0.0)
+            for term in terms
+        ]
+        return TRIGRAM_WORD_FLOOR <= min(closest) < 1.0
+
+    def _misspelled_matches(self, query: str) -> list[SchemeNameMatch]:
+        """Rank names by IDF-weighted trigram cosine, which survives spelling changes."""
+
+        terms = set(query_terms(query)) - _SECTION_TERMS - {"pm", "cm"}
+        # A misspelling is missing from the names or looks like a rare one, as "krushak"
+        # does. "old age pension" uses common words and must not become a named scheme.
+        if not any(
+            len(self._postings.get(term, ())) <= TRIGRAM_RARE_TERM_SCHEMES for term in terms
+        ):
+            return []
+        query_trigrams = {trigram for term in terms for trigram in _word_trigrams(term)}
+        query_norm = math.sqrt(
+            sum(
+                self._trigram_weights.get(trigram, self._default_weight) ** 2
+                for trigram in query_trigrams
+            )
+        )
+        overlaps: Counter[str] = Counter()
+        for trigram in query_trigrams:
+            for scheme_id in self._trigram_postings.get(trigram, ()):
+                overlaps[scheme_id] += self._trigram_weights[trigram] ** 2
+
+        matches: list[SchemeNameMatch] = []
+        for scheme_id, overlap in overlaps.items():
+            similarity = overlap / (query_norm * self._trigram_norms[scheme_id])
+            if similarity >= TRIGRAM_MATCH_THRESHOLD and self._is_misspelling_of(terms, scheme_id):
+                # A match past the threshold is as trustworthy as a confident word match.
+                rescaled = (similarity - TRIGRAM_MATCH_THRESHOLD) / (1 - TRIGRAM_MATCH_THRESHOLD)
+                score = CONFIDENT_NAME_SCORE + (1 - CONFIDENT_NAME_SCORE) * rescaled
+                matches.append(
+                    SchemeNameMatch(scheme_id, self._names[scheme_id], round(score, 6))
+                )
+        return matches
+
+    def _word_matches(self, query: str) -> list[SchemeNameMatch]:
         terms = query_terms(query)
         core_terms = {
             *(term for term in terms if term not in _SECTION_TERMS),
@@ -722,7 +822,7 @@ class SchemeNameIndex:
         }
         core_terms -= {"pm", "cm"}
         if not core_terms:
-            return ()
+            return []
         supporting_terms = core_terms.union(_expansion_terms(terms))
         candidates: set[str] = set()
         for term in core_terms:
@@ -742,10 +842,10 @@ class SchemeNameIndex:
                     SchemeNameMatch(scheme_id, self._names[scheme_id], round(score, 6))
                 )
         matches.sort(key=lambda item: (-item.score, item.scheme_id))
-        return tuple(matches[:limit])
+        return matches
 
 
-VectorSearch = Callable[[str, int], Sequence[VectorCandidate]]
+VectorSearch =Callable[[str, int], Sequence[VectorCandidate]]
 Reranker = Callable[[str, Sequence[str]], Sequence[float]]
 
 
@@ -856,6 +956,8 @@ class SchemeSearchService:
         self._vector_search = vector_search
         self._reranker = reranker
         self._multilingual_vectors = multilingual_vectors
+        self._vector_noise_floor = E5_VECTOR_NOISE_FLOOR if multilingual_vectors else VECTOR_NOISE_FLOOR
+        self._vector_full_match = E5_VECTOR_FULL_MATCH if multilingual_vectors else VECTOR_FULL_MATCH
         self._min_confidence = min_confidence
         self._candidate_limit = candidate_limit
         self._chunks_by_scheme: dict[str, list[SchemeChunk]] = defaultdict(list)
@@ -1123,8 +1225,8 @@ class SchemeSearchService:
             confidence = coverage
             if vector_active:
                 semantic = _bounded_score(
-                    (candidate.vector_score - VECTOR_NOISE_FLOOR)
-                    / (VECTOR_FULL_MATCH - VECTOR_NOISE_FLOOR)
+                    (candidate.vector_score - self._vector_noise_floor)
+                    / (self._vector_full_match - self._vector_noise_floor)
                 )
                 confidence = max(coverage * 0.75, (coverage + semantic) / 2)
             name_score = name_scores.get(scheme_id, 0.0)

@@ -1,7 +1,11 @@
 import unittest
+from unittest import mock
 
 from retrieval import (
+    CONFIDENT_NAME_SCORE,
+    RERANK_CANDIDATE_LIMIT,
     RetrievalEvaluationCase,
+    SchemeNameIndex,
     SchemeSearchService,
     SearchFilters,
     VectorCandidate,
@@ -263,9 +267,25 @@ class SchemeSearchServiceTests(unittest.TestCase):
         query = "support for students scholarship income"
 
         self.assertEqual(plain.search(query).evidence[0].scheme_id, "scholarship-1")
-        response = reranked.search(query)
+        with mock.patch.multiple("retrieval", RERANK_WEIGHT=3.0, RERANK_CANDIDATE_LIMIT=50):
+            response = reranked.search(query)
         self.assertEqual(response.evidence[0].scheme_id, "farmer-1")
         self.assertFalse(response.reranker_degraded)
+
+    def test_reranker_reads_only_the_small_candidate_pool(self) -> None:
+        pool_sizes: list[int] = []
+
+        def reranker(query: str, passages):
+            del query
+            pool_sizes.append(len(passages))
+            return [0.0] * len(passages)
+
+        SchemeSearchService(self.chunks, reranker=reranker, min_confidence=0.15).search(
+            "income assistance for students, farmers and families"
+        )
+
+        self.assertLessEqual(pool_sizes[0], RERANK_CANDIDATE_LIMIT)
+        self.assertLessEqual(RERANK_CANDIDATE_LIMIT, 5)
 
     def test_reranker_failure_keeps_the_hybrid_ranking(self) -> None:
         def failing_reranker(query: str, passages):
@@ -287,6 +307,24 @@ class SchemeSearchServiceTests(unittest.TestCase):
                 self.assertFalse(response.rejected)
                 self.assertTrue(response.reranker_degraded)
                 self.assertEqual(response.evidence[0].scheme_id, "scholarship-1")
+
+    def test_vector_confidence_uses_the_scale_of_the_embedding_model(self) -> None:
+        passage = self.chunks[0]
+
+        def vector_search(query: str, limit: int):
+            del query, limit
+            return (VectorCandidate(passage.page_content, passage.metadata, 0.7),)
+
+        def rejected(multilingual: bool) -> bool:
+            return SchemeSearchService(
+                self.chunks,
+                vector_search=vector_search,
+                multilingual_vectors=multilingual,
+                min_confidence=0.3,
+            ).search("zebra quantum").rejected
+
+        self.assertFalse(rejected(False))
+        self.assertTrue(rejected(True))
 
     def test_only_multilingual_vectors_receive_the_original_script(self) -> None:
         queries: list[str] = []
@@ -412,6 +450,49 @@ class SchemeSearchServiceTests(unittest.TestCase):
         self.assertEqual(evaluation.recall_at_limit, 1.0)
         self.assertEqual(evaluation.mean_reciprocal_rank, 1.0)
         self.assertEqual(evaluation.rejection_accuracy, 1.0)
+
+
+class MisspelledNameTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.index = SchemeNameIndex(
+            {
+                "kanya": "Kanyashree Prakalpa",
+                "atal": "Atal Pension Yojana",
+                "seed": "Seed Capital Scheme",
+                "stand": "Stand-Up India",
+                "worker": "PM Vishwakarma",
+                "funeral": "Vishvakarma Funeral Assistance For Construction Workers",
+            }
+        )
+
+    def assert_first(self, query: str, scheme_id: str) -> None:
+        matches = self.index.match(query)
+        self.assertTrue(matches, query)
+        self.assertEqual(matches[0].scheme_id, scheme_id)
+        self.assertGreaterEqual(matches[0].score, CONFIDENT_NAME_SCORE)
+
+    def test_misspelled_and_romanised_names_reach_the_scheme(self) -> None:
+        self.assert_first("kanyasree", "kanya")
+        self.assert_first("atal pensioin yojna", "atal")
+        self.assert_first("standup india", "stand")
+
+    def test_a_word_spelled_as_in_another_name_can_still_be_a_misspelling(self) -> None:
+        self.assert_first("vishvakarma yojana", "worker")
+
+    def test_exact_names_skip_the_trigram_fallback(self) -> None:
+        with mock.patch.object(self.index, "_misspelled_matches") as fallback:
+            self.assert_first("Kanyashree Prakalpa", "kanya")
+        fallback.assert_not_called()
+
+    def test_one_shared_word_does_not_make_a_name_match(self) -> None:
+        self.assertEqual(self.index._misspelled_matches("capital of France"), [])
+        self.assertEqual(self.index.match("xylophonic quasars"), ())
+
+    def test_scripts_without_a_latin_name_have_no_trigram_match(self) -> None:
+        self.assertEqual(self.index.match("फ्रांस की राजधानी"), ())
+
+    def test_an_empty_index_matches_nothing(self) -> None:
+        self.assertEqual(SchemeNameIndex({}).match("kanyasree"), ())
 
 
 if __name__ == "__main__":

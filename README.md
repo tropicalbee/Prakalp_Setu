@@ -22,7 +22,7 @@ flowchart LR
 ```
 
 1. The router classifies the message. The model also rewrites it as a standalone English query, because the dataset and embedding model are English. Fixed rules take over if the model fails.
-2. Hybrid search runs BM25 and vector search, merges the two rankings with Reciprocal Rank Fusion, and adds a match on scheme names.
+2. Hybrid search runs BM25 and vector search, merges the two rankings with Reciprocal Rank Fusion, and adds a match on scheme names that tolerates misspelled and romanised spellings.
 3. Eligibility runs in plain Python, scheme by scheme, on each scheme's full eligibility section. Anything it cannot read safely stays unknown.
 4. The model writes up to three short sentences from that evidence.
 5. A grounding check compares every amount in the draft with the evidence. If one is not there, or the model is unavailable, the citizen gets the sources in place of a summary.

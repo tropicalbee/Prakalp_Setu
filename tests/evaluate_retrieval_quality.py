@@ -206,8 +206,75 @@ PARAPHRASE_HELD_OUT_CASES = (
     GoldenCase("savings for a baby girl when she is born", ("Ladli Laxmi Yojana",), "Madhya Pradesh"),
     GoldenCase("life insurance for farmers if they die", ("Rythu Bima Scheme",), "Telangana"),
 )
+# One dev paraphrase per supported Indian language, machine-translated, not native-checked.
+PARAPHRASE_INDIAN_LANGUAGE_CASES = (
+    GoldenCase(
+        "गरीब परिवारों के लिए अस्पताल में मुफ्त इलाज",
+        ("Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana",),
+    ),
+    GoldenCase(
+        "গর্ভবতী মহিলাদের প্রথম সন্তানের জন্য আর্থিক সহায়তা",
+        ("Pradhan Mantri Matru Vandana Yojana",),
+    ),
+    GoldenCase(
+        "ஏழை பெண்களுக்கு இலவச சமையல் எரிவாயு இணைப்பு",
+        ("Pradhan Mantri Ujjwala Yojana", "Pradhan Mantri Ujjwala Yojana 2.0"),
+    ),
+    GoldenCase(
+        "వరద లేదా కరువు వల్ల పంట నష్టపోతే బీమా",
+        ("Pradhan Mantri Fasal Bima Yojna (PMFBY)",),
+    ),
+    GoldenCase(
+        "अतिशय कमी वार्षिक हप्त्यात अपघात विमा",
+        ("Pradhan Mantri Suraksha Bima Yojana",),
+    ),
+    GoldenCase(
+        "જમીન ધરાવતા ખેડૂતોને વર્ષે છ હજાર રૂપિયાની આવક સહાય",
+        ("Pradhan Mantri Kisan Samman Nidhi",),
+    ),
+    GoldenCase(
+        "തെരുവ് കച്ചവടക്കാർക്ക് പ്രവർത്തന മൂലധന വായ്പ",
+        ("PM Street Vendor’s AtmaNirbhar Nidhi (PM SVANidhi)",),
+    ),
+    GoldenCase(
+        "ਅਸੰਗਠਿਤ ਖੇਤਰ ਦੇ ਲੋਕਾਂ ਲਈ ਸੱਠ ਸਾਲ ਤੋਂ ਬਾਅਦ ਪੈਨਸ਼ਨ",
+        ("Atal Pension Yojana", "Pradhan Mantri Shram Yogi Maan-dhan"),
+    ),
+    GoldenCase(
+        "ବିନା ବନ୍ଧକରେ ଛୋଟ ବ୍ୟବସାୟ ଆରମ୍ଭ କରିବା ପାଇଁ ଋଣ",
+        ("Pradhan Mantri Mudra Yojana", "Stand-Up India"),
+    ),
+    GoldenCase(
+        "পৰিয়ালৰ মূল উপাৰ্জনকাৰীৰ মৃত্যু হ'লে ধন সাহায্য",
+        ("National Family Benefit Scheme",),
+    ),
+)
+MISSPELLED_NAME_CASES = (
+    GoldenCase("pradhan mantri kisaan samman nidi", ("Pradhan Mantri Kisan Samman Nidhi",)),
+    GoldenCase(
+        "ayushmaan bharat yojna",
+        ("Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana",),
+    ),
+    GoldenCase("atal pensioin yojna", ("Atal Pension Yojana",)),
+    GoldenCase("kanyasree", ("Kanyashree Prakalpa",)),
+    GoldenCase("ladli behan yojana", ("Chief Minister Ladli Behna Yojana",)),
+    GoldenCase("mudra yojna", ("Pradhan Mantri Mudra Yojana",)),
+    GoldenCase(
+        "ujjawala yojana",
+        ("Pradhan Mantri Ujjwala Yojana", "Pradhan Mantri Ujjwala Yojana 2.0"),
+    ),
+    GoldenCase("krushak bandhu", ("Krishak Bandhu Scheme",)),
+    GoldenCase("lakshmi bhandar", ("Lakshmir Bhandar Scheme",)),
+    GoldenCase("fasal beema yojana", ("Pradhan Mantri Fasal Bima Yojna (PMFBY)",)),
+    GoldenCase("jeevan jyoti beema", ("Pradhan Mantri Jeevan Jyoti Bima Yojana",)),
+    GoldenCase("standup india", ("Stand-Up India",)),
+    GoldenCase("vishvakarma yojana", ("PM Vishwakarma",)),
+    GoldenCase("shram yogi mandhan", ("Pradhan Mantri Shram Yogi Maan-dhan",)),
+)
 PARAPHRASE_SETS = {
     "dev": PARAPHRASE_DEV_CASES,
+    "indian_languages": PARAPHRASE_INDIAN_LANGUAGE_CASES,
+    "misspelled_names": MISSPELLED_NAME_CASES,
     "held_out": PARAPHRASE_HELD_OUT_CASES,
 }
 # SchemeSearchService.search defaults to this, and the chat app does not override it.
@@ -382,7 +449,7 @@ def measure(
         "paraphrase_sets": {
             name: measure_paraphrases(service, records, cases)
             for name, cases in PARAPHRASE_SETS.items()
-            if name == "dev" or include_held_out
+            if name != "held_out" or include_held_out
         },
         "hit_at_1": round(top_hits / positives, 3),
         "latency_ms": {
@@ -411,8 +478,11 @@ def print_result(result: dict[str, object]) -> None:
             f"    paraphrase {name}: found {scores['found']}/{scores['cases']} "
             f"first {scores['first']}/{scores['cases']} mrr={scores['mrr']:.3f}"
         )
-    for miss in result["paraphrase_sets"]["dev"]["misses"]:
-        print(f"    DEV MISS {miss['query']!r} got={miss['got'][:2]}")
+    for name, scores in result["paraphrase_sets"].items():
+        if name == "held_out":
+            continue
+        for miss in scores["misses"]:
+            print(f"    {name} MISS {miss['query']!r} got={miss['got'][:2]}")
 
 
 def main() -> int:
