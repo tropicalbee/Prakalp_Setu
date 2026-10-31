@@ -21,6 +21,10 @@ remain fully applicable.
    required deletion and provide the exact command for the user to run.
 7. Do not create unnecessary files, documentation, abstractions, dependencies, or
    unrelated refactors.
+8. After fixes affecting runtime behavior, run the application and use Playwright
+   to verify the affected flow in the browser, including refresh and session recovery when
+   relevant. Use isolated browser profiles and test data. Report what was actually
+   checked and any blocked verification; unit tests alone are not browser verification.
 
 ## Security and Privacy
 

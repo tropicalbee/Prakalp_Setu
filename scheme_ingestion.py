@@ -27,8 +27,28 @@ from pydantic import (
 
 INDEX_SCHEMA_VERSION = "2"
 SUPPORTED_INDEX_SCHEMA_VERSIONS = frozenset({"1", INDEX_SCHEMA_VERSION})
+CANONICAL_SERIALIZATION = "json-utf8-lf-v1"
 SCHEME_RECORD_SCHEMA_VERSION = "1"
 DEFAULT_EMBEDDING_MODEL = "all-MiniLM-L6-v2"
+# E5 models are trained with a task prefix, and they read the supported Indian languages.
+_E5_MODEL_MARKER = "e5"
+
+
+def embedding_is_multilingual(model_name: str) -> bool:
+    return _E5_MODEL_MARKER in model_name.casefold()
+
+
+def embedding_options(model_name: str) -> dict[str, Any]:
+    """Keyword arguments for HuggingFaceEmbeddings, shared by index builds and queries."""
+
+    options: dict[str, Any] = {
+        "model_name": model_name,
+        "model_kwargs": {"local_files_only": True},
+    }
+    if embedding_is_multilingual(model_name):
+        options["encode_kwargs"] = {"prompt": "passage: ", "normalize_embeddings": True}
+        options["query_encode_kwargs"] = {"prompt": "query: ", "normalize_embeddings": True}
+    return options
 DEFAULT_COLLECTION_NAME = "langchain"
 DEFAULT_DISTANCE_METRIC = "cosine"
 DEFAULT_CHUNK_SIZE = 1_000
@@ -142,6 +162,19 @@ def normalize_text(value: str) -> str:
         if clean_line:
             lines.append(clean_line)
     return "\n".join(lines)
+
+
+_MARKDOWN_LINK_PATTERN = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MARKDOWN_EMPHASIS_PATTERN = re.compile(r"\*\*|__|(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)")
+_MARKDOWN_QUOTE_PATTERN = re.compile(r"^\s*>\s?", re.MULTILINE)
+
+
+def plain_scheme_text(value: str) -> str:
+    """Remove the Markdown carried over from scraped scheme pages."""
+
+    plain = _MARKDOWN_LINK_PATTERN.sub(r"\1", value)
+    plain = _MARKDOWN_EMPHASIS_PATTERN.sub("", plain)
+    return _MARKDOWN_QUOTE_PATTERN.sub("", plain).strip()
 
 
 def _normalize_identifier(value: Any) -> Any:
@@ -356,10 +389,11 @@ class PreparedIndex:
             scheme_id_aliases=self.validation.scheme_id_aliases,
         )
 
+    def canonical_bytes(self) -> bytes:
+        return self.canonical_json().encode("utf-8")
+
     def manifest(self) -> dict[str, Any]:
-        canonical_file_sha256 = hashlib.sha256(
-            self.canonical_json().encode("utf-8")
-        ).hexdigest()
+        canonical_file_sha256 = hashlib.sha256(self.canonical_bytes()).hexdigest()
         return {
             "status": "complete",
             "index_schema_version": INDEX_SCHEMA_VERSION,
@@ -368,6 +402,7 @@ class PreparedIndex:
             "input_sha256": self.input_sha256,
             "canonical_sha256": self.canonical_sha256,
             "canonical_dataset_file": CANONICAL_DATASET_FILENAME,
+            "canonical_serialization": CANONICAL_SERIALIZATION,
             "canonical_file_sha256": canonical_file_sha256,
             "embedding_model": self.embedding_model,
             "collection_name": self.collection_name,
@@ -785,6 +820,7 @@ def index_version(
     version_payload = json.dumps(
         {
             "canonical_sha256": canonical_hash,
+            "canonical_serialization": CANONICAL_SERIALIZATION,
             "chunk_overlap": chunk_overlap,
             "chunk_size": chunk_size,
             "collection_name": collection_name,
@@ -867,6 +903,7 @@ def manifests_match(existing: Mapping[str, Any], expected: Mapping[str, Any]) ->
         "index_version",
         "canonical_sha256",
         "canonical_dataset_file",
+        "canonical_serialization",
         "canonical_file_sha256",
         "embedding_model",
         "collection_name",
@@ -895,6 +932,8 @@ def runtime_config_from_manifest(
     if schema_version == "2":
         if manifest.get("canonical_dataset_file") != CANONICAL_DATASET_FILENAME:
             raise RuntimeError("index manifest has an invalid canonical dataset file")
+        if manifest.get("canonical_serialization") != CANONICAL_SERIALIZATION:
+            raise RuntimeError("index manifest has an unsupported canonical serialization")
         canonical_file_sha256 = manifest.get("canonical_file_sha256")
         if not isinstance(canonical_file_sha256, str) or re.fullmatch(
             r"[0-9a-f]{64}",
@@ -926,6 +965,24 @@ def runtime_config_from_manifest(
         distance_metric=distance_metric,
         expected_document_count=document_count,
     )
+
+
+def select_runtime_index_path(
+    configured_path: str | None,
+    *,
+    project_root: Path,
+    expected_version: str,
+    legacy_index_path: Path,
+) -> Path:
+    """Honor an explicit choice, else use the version built from this dataset."""
+
+    if configured_path:
+        path = Path(configured_path)
+        return path if path.is_absolute() else project_root / path
+    matching_version = project_root / "scheme_db_versions" / expected_version
+    if (matching_version / INDEX_MANIFEST_FILENAME).is_file():
+        return matching_version
+    return legacy_index_path
 
 
 def load_runtime_index_config(

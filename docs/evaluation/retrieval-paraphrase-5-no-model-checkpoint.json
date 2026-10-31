@@ -1,0 +1,157 @@
+{
+  "method": "paraphrase-5-no-model-checkpoint",
+  "recorded_at": "2026-10-31T12:31:52+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.667,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 0.8,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.909,
+      "mean_reciprocal_rank": 0.91,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "paraphrase_sets": {
+    "dev": {
+      "cases": 14,
+      "found": 12,
+      "first": 10,
+      "mrr": 0.774,
+      "misses": [
+        {
+          "query": "loan to start a small business without collateral",
+          "rejected": false,
+          "got": [
+            "Micro Finance Scheme (GNDTDC)",
+            "Term Loan Scheme (GNDTDC)",
+            "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+          ]
+        },
+        {
+          "query": "money for the family when the main earner dies",
+          "rejected": true,
+          "got": []
+        }
+      ]
+    },
+    "held_out": {
+      "cases": 16,
+      "found": 7,
+      "first": 3,
+      "mrr": 0.292,
+      "misses": [
+        {
+          "query": "subsidy to set up a new small factory or service unit",
+          "rejected": false,
+          "got": [
+            "\"Interest Subsidy (For Micro, Small, Medium and Large New Industries)\" under \"Motivation of Entrepreneurs to Start Industries and Fiscal Assistance to Industries - Various Incentives\"",
+            "\"Generator Subsidy\" under \"Motivation of Entrepreneurs to Start Industries and Fiscal Assistance to Industries\"",
+            "\"Capital Investment Subsidy (for New and Existing Industries)\" under \"Motivation of Entrepreneurs to Start Industries and Fiscal Assistance to Capital Intensive Industries\""
+          ]
+        },
+        {
+          "query": "free skill training for unemployed youth",
+          "rejected": false,
+          "got": [
+            "Free Employment Oriented Training to Educated Unemployed Youth of Backward Class and Minority Class",
+            "Skill Development Allowance Scheme",
+            "\"In-Plant Training\" Component of the \"Development of Industries\" Scheme"
+          ]
+        },
+        {
+          "query": "pucca house for a homeless family in a village",
+          "rejected": false,
+          "got": [
+            "Biju Pucca Ghar Yojana",
+            "Antyodaya Gruha Yojana: Construction of New House",
+            "Abua Awas Yojana"
+          ]
+        },
+        {
+          "query": "cash reward for delivering a baby in a government hospital",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "stipend for young people learning a trade at a company",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "monthly allowance for homemakers",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "financial help for farmers",
+          "rejected": false,
+          "got": [
+            "Pradhan Mantri Kisan Samman Nidhi",
+            "Kisan Credit Card",
+            "Pradhan Mantri Kisan Maandhan Yojana"
+          ]
+        },
+        {
+          "query": "savings for a baby girl when she is born",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "life insurance for farmers if they die",
+          "rejected": true,
+          "got": []
+        }
+      ]
+    }
+  },
+  "hit_at_1": 0.9,
+  "latency_ms": {
+    "median": 223.9,
+    "max": 522.3
+  },
+  "misses": [
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Micro Finance Scheme (GNDTDC)",
+        "Term Loan Scheme (GNDTDC)",
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Jharkhand Sports Excellence Cash Award Scheme to Players"
+      ]
+    }
+  ]
+}

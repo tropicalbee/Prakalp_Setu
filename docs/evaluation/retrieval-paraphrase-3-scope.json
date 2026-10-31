@@ -1,0 +1,97 @@
+{
+  "method": "paraphrase-3-scope",
+  "recorded_at": "2026-10-31T12:23:46+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.667,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 0.8,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.909,
+      "mean_reciprocal_rank": 0.91,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "paraphrase_sets": {
+    "dev": {
+      "cases": 14,
+      "found": 11,
+      "first": 10,
+      "mrr": 0.75,
+      "misses": [
+        {
+          "query": "loan to start a small business without collateral",
+          "rejected": false,
+          "got": [
+            "Micro Finance Scheme (GNDTDC)",
+            "Term Loan Scheme (GNDTDC)",
+            "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+          ]
+        },
+        {
+          "query": "money for the family when the main earner dies",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "monthly cash for women",
+          "rejected": false,
+          "got": [
+            "Pradhan Mantri Matru Vandana Yojana",
+            "Janani Suraksha Yojana (JSY)",
+            "Chief Minister Pension Scheme"
+          ]
+        }
+      ]
+    }
+  },
+  "hit_at_1": 0.9,
+  "latency_ms": {
+    "median": 253.6,
+    "max": 516.6
+  },
+  "misses": [
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Micro Finance Scheme (GNDTDC)",
+        "Term Loan Scheme (GNDTDC)",
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Jharkhand Sports Excellence Cash Award Scheme to Players"
+      ]
+    }
+  ]
+}

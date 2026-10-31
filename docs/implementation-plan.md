@@ -2,8 +2,8 @@
 
 | Field | Value |
 | --- | --- |
-| Status | Proposed |
-| Last updated | 2026-10-17 |
+| Status | Implemented locally; production configuration and official-source enrichment remain |
+| Last updated | 2026-10-31 |
 | Scope | Reliability, security, retrieval, multilingual UX, and bounded agentic orchestration |
 
 ## 1. Purpose
@@ -362,14 +362,26 @@ gate; it does not defer testing until the end.
 Rollback selects the previously verified index and workflow version; it does not
 delete the failed version automatically.
 
-## 13. Immediate next checkpoint
+## 13. Implementation status
 
-The first implementation checkpoint is `RAG-001`:
+The local implementation now covers `GOV-001`, `RAG-001`, the local validation
+portion of `DATA-001`, and `SEC-001` through `AGENT-004`. Automated checks cover
+the backend contracts and workflows, retrieval and security regressions, frontend
+lint/build, and dependency consistency. The validated local index is
+`scheme_db_versions/v2-7b3e31192a7481eb`, containing 39,637 section documents;
+its canonical artifact hash and deterministic reuse check pass.
 
-1. define and validate the existing source schema;
-2. correct the field mapping used by the index builder;
-3. normalize embedded text and attach section metadata;
-4. create stable document IDs and a versioned output location;
-5. add fixture-based tests that fail on blank required sections and conflicting
-   duplicate IDs;
-6. run a non-destructive validation report before building a replacement index.
+The 2026-10-31 audit found and fixed several gaps in that status, and
+[audit-report.md](audit-report.md) lists them. Measured quality is recorded in
+[evaluation-results.md](evaluation-results.md).
+
+Production rollout remains intentionally gated by the following external inputs:
+
+- the canonical records need reviewed official URLs and verification dates before
+  source claims can be treated as verified;
+- production must provide a durable `SESSION_SIGNING_KEY`, explicit frontend CORS
+  origins, and the selected versioned `SCHEME_DB_PATH`;
+- source snapshots must be supplied from approved official domains, reviewed by a
+  human, built into verified artifacts, and pass canaries before activation is
+  recorded;
+- deployment and runtime index selection remain user-controlled operations.

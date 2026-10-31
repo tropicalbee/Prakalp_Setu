@@ -19,6 +19,7 @@ from scheme_ingestion import (
     DatasetValidationError,
     INDEX_MANIFEST_FILENAME,
     PreparedIndex,
+    embedding_options,
     manifests_match,
     prepare_index,
     sha256_file,
@@ -72,14 +73,17 @@ def existing_index_is_reusable(prepared: PreparedIndex) -> bool:
     manifest_path = target / INDEX_MANIFEST_FILENAME
     database_path = target / CHROMA_DATABASE_FILENAME
     canonical_path = target / CANONICAL_DATASET_FILENAME
-    if (
-        not manifest_path.is_file()
-        or not database_path.is_file()
-        or not canonical_path.is_file()
-    ):
+    if not manifest_path.is_file():
+        if database_path.is_file() and canonical_path.is_file():
+            return False
         raise RuntimeError(
             "index target already exists but is incomplete; it will not be "
             f"overwritten or removed automatically: {target}"
+        )
+    if not database_path.is_file() or not canonical_path.is_file():
+        raise RuntimeError(
+            "index target has a manifest but is missing required artifacts; it "
+            f"will not be overwritten or removed automatically: {target}"
         )
 
     existing_manifest = _load_existing_manifest(manifest_path)
@@ -119,30 +123,81 @@ def _stored_document_count(index_path: Path, collection_name: str) -> int:
         ) from error
 
 
+def _resumable_document_ids(prepared: PreparedIndex) -> set[str]:
+    """Validate an interrupted build and return its already stored chunk IDs."""
+
+    canonical_path = prepared.output_path / CANONICAL_DATASET_FILENAME
+    database_path = prepared.output_path / CHROMA_DATABASE_FILENAME
+    manifest_path = prepared.output_path / INDEX_MANIFEST_FILENAME
+    if manifest_path.exists():
+        raise RuntimeError(
+            f"completed index was not reusable: {prepared.output_path}"
+        )
+    if not canonical_path.is_file() or not database_path.is_file():
+        raise RuntimeError(
+            "index target is not a resumable interrupted build: "
+            f"{prepared.output_path}"
+        )
+    if sha256_file(canonical_path) != prepared.manifest()["canonical_file_sha256"]:
+        raise RuntimeError(
+            "interrupted index canonical dataset does not match the requested "
+            f"build: {prepared.output_path}"
+        )
+
+    try:
+        from langchain_chroma import Chroma
+
+        vectorstore = Chroma(
+            collection_name=prepared.collection_name,
+            persist_directory=str(prepared.output_path),
+            create_collection_if_not_exists=False,
+        )
+        stored_ids = set(vectorstore._collection.get(include=[])["ids"])
+    except Exception as error:
+        raise RuntimeError(
+            f"unable to inspect interrupted index: {prepared.output_path}"
+        ) from error
+
+    expected_ids = {chunk.document_id for chunk in prepared.chunks}
+    unexpected_ids = stored_ids - expected_ids
+    if unexpected_ids:
+        raise RuntimeError(
+            "interrupted index contains documents from a different build; it "
+            f"will not be resumed: {prepared.output_path}"
+        )
+    return stored_ids
+
+
 def build_index(prepared: PreparedIndex, *, batch_size: int) -> str:
     """Build a new index or safely reuse an identical completed version."""
 
     if existing_index_is_reusable(prepared):
         return "reused"
 
-    try:
-        prepared.output_path.parent.mkdir(parents=True, exist_ok=True)
-        prepared.output_path.mkdir()
-    except OSError as error:
-        raise RuntimeError(
-            "unable to reserve the versioned index target; another build may "
-            f"already be using it: {prepared.output_path}"
-        ) from error
+    resuming = prepared.output_path.exists()
+    if resuming:
+        stored_ids = _resumable_document_ids(prepared)
+    else:
+        try:
+            prepared.output_path.parent.mkdir(parents=True, exist_ok=True)
+            prepared.output_path.mkdir()
+        except OSError as error:
+            raise RuntimeError(
+                "unable to reserve the versioned index target; another build may "
+                f"already be using it: {prepared.output_path}"
+            ) from error
+        stored_ids = set()
 
     try:
         canonical_path = prepared.output_path / CANONICAL_DATASET_FILENAME
-        canonical_path.write_text(prepared.canonical_json(), encoding="utf-8")
+        if not resuming:
+            canonical_path.write_bytes(prepared.canonical_bytes())
 
         from langchain_chroma import Chroma
         from langchain_core.documents import Document
         from langchain_huggingface import HuggingFaceEmbeddings
 
-        embeddings = HuggingFaceEmbeddings(model_name=prepared.embedding_model)
+        embeddings = HuggingFaceEmbeddings(**embedding_options(prepared.embedding_model))
         vectorstore = Chroma(
             collection_name=prepared.collection_name,
             persist_directory=str(prepared.output_path),
@@ -151,8 +206,16 @@ def build_index(prepared: PreparedIndex, *, batch_size: int) -> str:
             create_collection_if_not_exists=True,
         )
 
-        for offset in range(0, len(prepared.chunks), batch_size):
-            batch = prepared.chunks[offset : offset + batch_size]
+        pending_chunks = [
+            chunk for chunk in prepared.chunks if chunk.document_id not in stored_ids
+        ]
+        if resuming:
+            print(
+                f"Resuming interrupted index with {len(stored_ids)}/"
+                f"{len(prepared.chunks)} documents already stored"
+            )
+        for offset in range(0, len(pending_chunks), batch_size):
+            batch = pending_chunks[offset : offset + batch_size]
             documents = [
                 Document(
                     page_content=chunk.page_content,
@@ -164,7 +227,7 @@ def build_index(prepared: PreparedIndex, *, batch_size: int) -> str:
                 documents=documents,
                 ids=[chunk.document_id for chunk in batch],
             )
-            indexed_count = min(offset + len(batch), len(prepared.chunks))
+            indexed_count = len(stored_ids) + offset + len(batch)
             print(f"Indexed {indexed_count}/{len(prepared.chunks)} documents")
 
         stored_count = vectorstore._collection.count()

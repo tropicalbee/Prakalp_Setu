@@ -10,3 +10,5 @@ prakalp-setu-firebase-adminsdk-fbsvc-ce8a4eaf5b.json
 # Databases
 scheme_db/
 scheme_db_versions/
+data/
+frontend/dist/
