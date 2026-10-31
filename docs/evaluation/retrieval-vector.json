@@ -1,0 +1,109 @@
+{
+  "method": "vector",
+  "recorded_at": "2026-10-30T23:14:12+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 0.917,
+      "mean_reciprocal_rank": 0.731,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.0,
+      "mean_reciprocal_rank": 0.0,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 0.75,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.636,
+      "mean_reciprocal_rank": 0.589,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "hit_at_1": 0.55,
+  "latency_ms": {
+    "median": 65.3,
+    "max": 170.9
+  },
+  "misses": [
+    {
+      "query": "PM Kisan",
+      "rejected": false,
+      "got": [
+        "Kisan Suryoday Yojana (KSY)",
+        "Kisan Credit Card",
+        "Pradhan Mantri Kisan Maandhan Yojana"
+      ]
+    },
+    {
+      "query": "cashless hospital treatment for poor families",
+      "rejected": false,
+      "got": [
+        "Health Minister’s Discretionary Grant",
+        "Free Medical Assistance (Gujarat)",
+        "Janani Shishu Suraksha Karyakram"
+      ]
+    },
+    {
+      "query": "income support of six thousand rupees a year for land holding farmers",
+      "rejected": false,
+      "got": [
+        "Financial Assistance Scheme for Purchase of Agricultural Land to Scheduled Caste Farmers",
+        "Krushak Assistance For Livelihood And Income Augmentation",
+        "AGR-61 Agro Service Providers for the Purpose of Making Farming More Profitable With the Help of Farm Mechanization"
+      ]
+    },
+    {
+      "query": "pension after sixty for people in the unorganised sector",
+      "rejected": false,
+      "got": [
+        "Old Age And Destitute Pension",
+        "Old Age Pension Scheme- On Completion Of 65 Years (UKBOCWWB)",
+        "Pension Scheme to Old Age Persons (Senior Citizen)-DNH&DD"
+      ]
+    },
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Small Business Scheme (Gujarat Gopalak Vikas Nigam)",
+        "Direct Loans For Business Enterprise",
+        "Scheme of Assistance to Good Borrowers: ‘B’ Category"
+      ]
+    },
+    {
+      "query": "money for girls to stay in school",
+      "rejected": false,
+      "got": [
+        "National Scheme Of Incentive To Girls For Secondary Education",
+        "Welfare Measures for Children of Labourers",
+        "Scheme For Adolescent Girls"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Indo-French Postdoctoral Research Programme for Women in Science",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Jharkhand Sports Excellence Cash Award Scheme to Players"
+      ]
+    }
+  ]
+}

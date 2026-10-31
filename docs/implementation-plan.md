@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Implemented locally; production configuration and official-source enrichment remain |
-| Last updated | 2026-10-19 |
+| Last updated | 2026-10-31 |
 | Scope | Reliability, security, retrieval, multilingual UX, and bounded agentic orchestration |
 
 ## 1. Purpose
@@ -370,6 +370,10 @@ the backend contracts and workflows, retrieval and security regressions, fronten
 lint/build, and dependency consistency. The validated local index is
 `scheme_db_versions/v2-7b3e31192a7481eb`, containing 39,637 section documents;
 its canonical artifact hash and deterministic reuse check pass.
+
+The 2026-10-31 audit found and fixed several gaps in that status, and
+[audit-report.md](audit-report.md) lists them. Measured quality is recorded in
+[evaluation-results.md](evaluation-results.md).
 
 Production rollout remains intentionally gated by the following external inputs:
 

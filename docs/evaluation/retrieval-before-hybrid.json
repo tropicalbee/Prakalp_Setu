@@ -1,0 +1,105 @@
+{
+  "method": "before-hybrid",
+  "recorded_at": "2026-10-30T22:22:10+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 0.744,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.167,
+      "mean_reciprocal_rank": 0.042,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 0.75,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.2
+    },
+    "all": {
+      "recall_at_limit": 0.727,
+      "mean_reciprocal_rank": 0.605,
+      "rejection_accuracy": 0.2
+    }
+  },
+  "hit_at_1": 0.55,
+  "latency_ms": {
+    "median": 86.8,
+    "max": 284.6
+  },
+  "misses": [
+    {
+      "query": "income support of six thousand rupees a year for land holding farmers",
+      "rejected": false,
+      "got": [
+        "Namo Shetkari Mahasanman Nidhi Yojana",
+        "Vivah Sahayata Yojana",
+        "Production Linked Incentive Scheme (PLI) For Promoting Telecom & Networking Products Manufacturing In India"
+      ]
+    },
+    {
+      "query": "pension after sixty for people in the unorganised sector",
+      "rejected": false,
+      "got": [
+        "General Pension (A.B.O.C.W.W.B)",
+        "Indira Gandhi National Old Age Pension Scheme- Chhattisgarh",
+        "Indira Gandhi National Old Age Pension Scheme- Bihar"
+      ]
+    },
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "PM Vishwakarma",
+        "Term Loan Scheme (GNDTDC)",
+        "Micro Finance Scheme for Self Help Groups (GTKVN)"
+      ]
+    },
+    {
+      "query": "money for girls to stay in school",
+      "rejected": false,
+      "got": [
+        "National Scheme Of Incentive To Girls For Secondary Education",
+        "Scheme For Adolescent Girls",
+        "Scheme for Supportive Money to the Parents of Transgender Children"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "25% Capital Investment Subsidy Scheme"
+      ]
+    },
+    {
+      "query": "write a poem about the rain",
+      "got": [
+        "Akhil Bhartiya Sanskrit Kavi Sammelan",
+        "Umbrella Assistance Scheme (UKBOCWWB)"
+      ]
+    },
+    {
+      "query": "best biryani recipe",
+      "got": [
+        "Motor Vehicle Driver-Conductor Welfare Scheme- Sarathi Shri Award",
+        "\"Outstanding Entrepreneur\" under “Motivation of Entrepreneurs to Start Industries and Fiscal Assistance to Industries - State Awards to Micro, Small and Medium Enterprises”"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Cash Prize to Players and their Coaches for Winning Medals in National and International Competitions",
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games"
+      ]
+    }
+  ]
+}

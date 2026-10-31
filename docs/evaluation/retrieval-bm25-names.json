@@ -1,0 +1,82 @@
+{
+  "method": "bm25+names",
+  "recorded_at": "2026-10-30T23:13:43+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.333,
+      "mean_reciprocal_rank": 0.3,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 0.75,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.773,
+      "mean_reciprocal_rank": 0.81,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "hit_at_1": 0.8,
+  "latency_ms": {
+    "median": 122.3,
+    "max": 406.9
+  },
+  "misses": [
+    {
+      "query": "pension after sixty for people in the unorganised sector",
+      "rejected": false,
+      "got": [
+        "General Pension (A.B.O.C.W.W.B)",
+        "Samajik Mukti",
+        "Pension Scheme (HBOCWWB)"
+      ]
+    },
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees",
+        "Micro Finance Scheme (GNDTDC)",
+        "Term Loan Scheme (GNDTDC)"
+      ]
+    },
+    {
+      "query": "money for girls to stay in school",
+      "rejected": false,
+      "got": [
+        "Scheme For Adolescent Girls",
+        "National Scheme Of Incentive To Girls For Secondary Education",
+        "CBSE Merit Scholarship Scheme For Single Girl Child"
+      ]
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme for Providing Incentives to Coaches of Athletes who have Won Competitions at the National and International Levels",
+        "Scheme of Pension for Eminent Sports Persons"
+      ]
+    }
+  ]
+}
