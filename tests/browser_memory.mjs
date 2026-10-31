@@ -9,7 +9,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 // Playwright uses an isolated profile and database for each run.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const artifactDirectory = path.join(root, 'data', `browser-memory-${Date.now()}`);
+const artifactDirectory = path.join(
+  process.env.BROWSER_TEST_DIR || path.join(root, 'data'),
+  `browser-memory-${Date.now()}`,
+);
 const api = 'http://localhost:8000';
 const ui = 'http://localhost:5173';
 const ownedProcesses = [];
@@ -69,7 +72,8 @@ const startBackend = async () => {
 };
 
 const ready = (turns) => page.waitForFunction((expected) => (
-  document.querySelector('textarea') && !document.querySelector('textarea').disabled
+  document.querySelector('textarea') && !document.querySelector('textarea').readOnly
+  && document.querySelector('[data-busy="false"]')
   && document.querySelectorAll('[data-message-role="user"]').length === expected
 ), turns, { timeout: 100_000 });
 

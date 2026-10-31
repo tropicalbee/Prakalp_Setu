@@ -1,1 +1,25 @@
 @import "tailwindcss";
+
+:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+textarea:focus-visible {
+  outline: none;
+}
+
+/* Long translated placeholders would otherwise wrap and clip inside a one-line box. */
+textarea:placeholder-shown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bounce,
+  .animate-pulse,
+  [class*="animate-["] {
+    animation: none;
+  }
+}

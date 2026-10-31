@@ -32,6 +32,15 @@ export const saveSessionReference = (session, preferences, tabStorage, persisten
   }
 };
 
+export const sessionNeedsRenewal = (session, now = Date.now()) => (
+  Date.parse(session.expiresAt) <= now + 30_000
+);
+
+export const clearSavedSession = (tabStorage, persistentStorage) => {
+  tabStorage.removeItem(SESSION_STORAGE_KEY);
+  persistentStorage.removeItem(SESSION_STORAGE_KEY);
+};
+
 export const sessionFromResponse = (issued) => ({
   conversationId: issued.conversation_id,
   accessToken: issued.access_token,
@@ -55,7 +64,10 @@ export const requestSessionResume = async (apiBaseUrl, conversationId) => {
   return sessionFromResponse(await response.json());
 };
 
-export const messagesFromHistory = (turns) => turns.flatMap((turn) => {
+export const messagesFromHistory = (
+  turns,
+  interruptedLabel = 'This reply was interrupted. You can retry it.',
+) => turns.flatMap((turn) => {
   const messages = [{ role: 'user', content: turn.user_message, requestId: turn.request_id }];
   if (turn.status === 'completed' && turn.assistant_message) {
     messages.push({
@@ -66,7 +78,7 @@ export const messagesFromHistory = (turns) => turns.flatMap((turn) => {
     });
   } else {
     messages.push({
-      role: 'bot', content: 'This reply was interrupted. You can retry it.',
+      role: 'bot', content: interruptedLabel,
       retryText: turn.user_message, requestId: turn.request_id, locale: turn.locale,
     });
   }

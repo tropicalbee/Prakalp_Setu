@@ -62,10 +62,12 @@ export const plainTextForDisplay = (value) => String(value || '')
   .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
   .replace(/<https?:\/\/[^>]+>/g, ' ')
   .replace(/https?:\/\/\S+/g, ' ')
-  .replace(/(^|\s)#{1,6}\s+/gm, '$1')
-  .replace(/(^|\s)>\s?/gm, '$1')
+  .replace(/^\s*#{1,6}\s+/gm, '')
+  // A quote marker only counts at a line start: "income > 2 lakh" must keep its meaning.
+  .replace(/^\s*>\s?/gm, '')
   .replace(/(^|\n)\s*[-+*]\s+/g, '$1')
-  .replace(/[*_~`]+/g, '')
+  .replace(/\*\*|__|`|~~/g, '')
+  .replace(/(^|\s)\*(\S[^*\n]*)\*/g, '$1$2')
   .replace(/[ \t]+/g, ' ')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
@@ -74,9 +76,12 @@ export const plainTextForSpeech = (value) => plainTextForDisplay(value)
   .replace(/\s+/g, ' ')
   .trim();
 
+// Sarvam calls Odia "od-IN"; browsers and BCP 47 use "or-IN".
+export const browserLocale = (locale) => (locale === 'od-IN' ? 'or-IN' : locale);
+
 export const voiceForLocale = (voices, locale) => {
   if (!Array.isArray(voices)) return null;
-  const normalizedLocale = String(locale || '').toLowerCase();
+  const normalizedLocale = browserLocale(String(locale || '')).toLowerCase();
   const language = normalizedLocale.split('-')[0];
   return voices.find((voice) => voice.lang?.toLowerCase() === normalizedLocale)
     || voices.find((voice) => voice.lang?.toLowerCase().split('-')[0] === language)

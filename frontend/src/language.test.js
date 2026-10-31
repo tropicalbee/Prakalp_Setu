@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { fillTemplate, translations } from './i18n.js';
 import {
+  LANGUAGE_BY_LOCALE,
+  browserLocale,
   detectInputLocale,
   plainTextForDisplay,
   plainTextForSpeech,
@@ -41,4 +44,29 @@ test('selects an exact or language-compatible browser voice', () => {
     { lang: 'bn-BD', name: 'Bengali' },
   ];
   assert.equal(voiceForLocale(voices, 'bn-IN')?.name, 'Bengali');
+});
+
+test('maps the Odia provider code to the browser language code', () => {
+  assert.equal(browserLocale('od-IN'), 'or-IN');
+  assert.equal(voiceForLocale([{ lang: 'or-IN', name: 'Odia' }], 'od-IN')?.name, 'Odia');
+  assert.equal(voiceForLocale([{ lang: 'en-US', name: 'English' }], 'od-IN'), null);
+});
+
+test('keeps comparison signs and underscores that carry meaning', () => {
+  assert.equal(plainTextForDisplay('Income > 2 lakh'), 'Income > 2 lakh');
+  assert.equal(plainTextForDisplay('PM_KISAN and 5 * 2'), 'PM_KISAN and 5 * 2');
+  assert.equal(plainTextForDisplay('> quoted line'), 'quoted line');
+});
+
+test('every language defines every UI string', () => {
+  const required = Object.keys(translations.English);
+  for (const [language, strings] of Object.entries(translations)) {
+    assert.deepEqual(required.filter((key) => !(key in strings)), [], language);
+    assert.equal(strings.examples.length, 3, language);
+  }
+  assert.equal(Object.keys(translations).length, Object.keys(LANGUAGE_BY_LOCALE).length);
+});
+
+test('fills named values into a translated template', () => {
+  assert.equal(fillTemplate('{done}/{total} complete', { done: 1, total: 4 }), '1/4 complete');
 });
