@@ -143,6 +143,7 @@ These are all the runs, in order. Runs 1 to 4 used earlier code, and each one fo
 | 3b, stress | 120b | 4 s | 17/17 | 17/17 | 14/14 | 11/11 | 17/17 | 3/3 | 3/3 | 2.1 s |
 | 4, stricter scorer, low quota | 120b | 20 s | 17/17 | 15/17 | 13/14 | 8/9 | 14/15 | 3/3 | 3/3 | 2.3 s |
 | 5, final code | 20b | 12 s | 17/17 | 16/17 | 14/14 | 10/10 | 16/16 | 3/3 | 3/3 | 2.2 s |
+| 6, 2026-12-24, limit reached | 120b | 20 s | 17/17 | 11/17 | 8/14 | 1/7 | 11/11 | 3/3 | 3/3 | 0.9 s |
 
 Model names are short for `openai/gpt-oss-120b` and `openai/gpt-oss-20b`. Language was scored per reply that had a written summary, so runs with fallbacks have smaller totals. Runs 2, 3, and 3b used the earlier language scorer, which only looked at the main script.
 
@@ -161,6 +162,8 @@ Run 4 came right after the stress run, so quota was low. It exposed a real bug: 
 A further run on `gpt-oss-120b` was stopped before scoring. Retry waits had reached 60 seconds, which meant the day's repeated evaluations had used up that model's budget. The server log showed 11 answer failures and 10 router failures, and every turn still returned a reply through the fallbacks. Run 5 moved to `gpt-oss-20b` for this reason.
 
 Run 5 is the [final recorded result](evaluation/end-to-end-run-5-final-gpt-oss-20b.json). Its one missing summary was Assamese, caused by a 429, and the app showed the scheme and its sources as designed. Replies took 17.1 seconds at worst. All three intake conversations reached the same scheme, Prathibha Scholarship Programme, with the level unknown.
+
+Run 6 was the baseline for [working-stack.md](working-stack.md). Groq returned 429 from the third question onward: 18 router calls and 7 writer calls failed. Six questions about PM Kisan, in Hindi, Bengali, Malayalam, Punjabi, Odia and Assamese, got "no reliable scheme found". Six more showed only the source text. The [raw result](evaluation/end-to-end-run-6-rate-limited.json) shows how the app behaves with no model, so it does not replace the clean `gpt-oss-120b` run that is still owed. "Summary written" counts the six "not found" replies, because the scorer only looks for the source-only message.
 
 ## Automated checks on the final code
 

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -170,9 +169,8 @@ try {
   ], path.join(root, 'frontend'), { VITE_API_BASE_URL: api });
   await waitForService(frontend, ui);
   const { chromium } = createRequire(path.join(root, 'frontend', 'package.json'))('playwright');
-  const channel = existsSync('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe') ? 'chrome' : 'msedge';
   browserContext = await chromium.launchPersistentContext(path.join(artifactDirectory, 'profile'), {
-    channel, headless: true, viewport: { width: 1280, height: 900 },
+    headless: true, viewport: { width: 1280, height: 900 },
   });
   page = await browserContext.newPage();
   const pageErrors = [];
