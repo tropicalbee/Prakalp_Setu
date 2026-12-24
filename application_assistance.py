@@ -5,6 +5,7 @@ import re
 from dataclasses import asdict, dataclass, replace
 from typing import Literal, Mapping, Sequence
 
+from api_contracts import SupportedLocale
 from scheme_ingestion import plain_scheme_text
 
 
@@ -92,6 +93,131 @@ _HEADER_PREFIXES = (
 )
 
 
+_TEXT: Mapping[SupportedLocale, Mapping[str, str]] = {
+    SupportedLocale.ENGLISH: {
+        "confirm": "Confirm eligibility condition: {text}",
+        "resolve": "Resolve eligibility concern: {text}",
+        "verify_all": "Verify every eligibility condition with the official authority",
+        "prepare": "Prepare: {text}",
+        "confirm_process": "Confirm the current process and deadline with the official department",
+        "bad_number": "The checklist item number was not understood.",
+        "no_item": "That checklist item number does not exist.",
+        "official": "That condition requires official review and cannot be self-completed.",
+        "boundary": "Guidance only: no submission, OTP, CAPTCHA, payment, or file upload is performed.",
+    },
+    SupportedLocale.HINDI: {
+        "confirm": "पात्रता की इस शर्त की पुष्टि करें: {text}",
+        "resolve": "पात्रता की इस समस्या को सुलझाएँ: {text}",
+        "verify_all": "पात्रता की हर शर्त की पुष्टि आधिकारिक प्राधिकरण से करें",
+        "prepare": "तैयार रखें: {text}",
+        "confirm_process": "मौजूदा प्रक्रिया और अंतिम तिथि की पुष्टि आधिकारिक विभाग से करें",
+        "bad_number": "सूची के आइटम का क्रमांक समझ नहीं आया।",
+        "no_item": "सूची में इस क्रमांक का कोई आइटम नहीं है।",
+        "official": "इस शर्त की आधिकारिक जाँच ज़रूरी है, आप इसे खुद पूरा नहीं कर सकते।",
+        "boundary": "केवल मार्गदर्शन: कोई आवेदन जमा, OTP, CAPTCHA, भुगतान या फ़ाइल अपलोड नहीं किया जाता।",
+    },
+    SupportedLocale.BENGALI: {
+        "confirm": "যোগ্যতার এই শর্তটি নিশ্চিত করুন: {text}",
+        "resolve": "যোগ্যতার এই সমস্যাটি মেটান: {text}",
+        "verify_all": "যোগ্যতার প্রতিটি শর্ত সরকারি কর্তৃপক্ষের কাছে যাচাই করুন",
+        "prepare": "প্রস্তুত রাখুন: {text}",
+        "confirm_process": "বর্তমান প্রক্রিয়া ও শেষ তারিখ সরকারি দপ্তর থেকে নিশ্চিত করুন",
+        "bad_number": "তালিকার আইটেম নম্বরটি বোঝা যায়নি।",
+        "no_item": "তালিকায় এই নম্বরের কোনো আইটেম নেই।",
+        "official": "এই শর্তটির সরকারি যাচাই দরকার, আপনি নিজে এটি সম্পূর্ণ করতে পারবেন না।",
+        "boundary": "শুধু নির্দেশনা: কোনো আবেদন জমা, OTP, CAPTCHA, অর্থপ্রদান বা ফাইল আপলোড করা হয় না।",
+    },
+    SupportedLocale.TAMIL: {
+        "confirm": "இந்தத் தகுதி நிபந்தனையை உறுதிப்படுத்தவும்: {text}",
+        "resolve": "இந்தத் தகுதிச் சிக்கலைத் தீர்க்கவும்: {text}",
+        "verify_all": "ஒவ்வொரு தகுதி நிபந்தனையையும் அதிகாரப்பூர்வ அமைப்பிடம் சரிபார்க்கவும்",
+        "prepare": "தயாராக வைக்கவும்: {text}",
+        "confirm_process": "தற்போதைய நடைமுறையையும் கடைசி தேதியையும் அதிகாரப்பூர்வத் துறையிடம் உறுதிப்படுத்தவும்",
+        "bad_number": "பட்டியல் உருப்படி எண் புரியவில்லை.",
+        "no_item": "அந்த எண்ணில் பட்டியல் உருப்படி இல்லை.",
+        "official": "இந்த நிபந்தனைக்கு அதிகாரப்பூர்வ ஆய்வு தேவை; நீங்களே முடித்ததாகக் குறிக்க முடியாது.",
+        "boundary": "வழிகாட்டுதல் மட்டுமே: சமர்ப்பிப்பு, OTP, CAPTCHA, பணம் செலுத்துதல் அல்லது கோப்புப் பதிவேற்றம் எதுவும் செய்யப்படாது.",
+    },
+    SupportedLocale.TELUGU: {
+        "confirm": "ఈ అర్హత షరతును నిర్ధారించండి: {text}",
+        "resolve": "ఈ అర్హత సమస్యను పరిష్కరించండి: {text}",
+        "verify_all": "ప్రతి అర్హత షరతును అధికారిక సంస్థతో ధృవీకరించండి",
+        "prepare": "సిద్ధం చేసుకోండి: {text}",
+        "confirm_process": "ప్రస్తుత విధానం, చివరి తేదీని అధికారిక శాఖతో నిర్ధారించండి",
+        "bad_number": "జాబితా అంశం సంఖ్య అర్థం కాలేదు.",
+        "no_item": "ఆ సంఖ్యతో జాబితాలో అంశం లేదు.",
+        "official": "ఆ షరతుకు అధికారిక పరిశీలన అవసరం; మీరే పూర్తి చేసినట్లు గుర్తించలేరు.",
+        "boundary": "మార్గదర్శకం మాత్రమే: దరఖాస్తు సమర్పణ, OTP, CAPTCHA, చెల్లింపు లేదా ఫైల్ అప్‌లోడ్ చేయబడదు.",
+    },
+    SupportedLocale.MARATHI: {
+        "confirm": "पात्रतेच्या या अटीची खात्री करा: {text}",
+        "resolve": "पात्रतेची ही अडचण सोडवा: {text}",
+        "verify_all": "पात्रतेची प्रत्येक अट अधिकृत प्राधिकरणाकडून तपासा",
+        "prepare": "तयार ठेवा: {text}",
+        "confirm_process": "सध्याची प्रक्रिया आणि अंतिम तारीख अधिकृत विभागाकडून निश्चित करा",
+        "bad_number": "यादीतील बाबीचा क्रमांक समजला नाही.",
+        "no_item": "यादीत त्या क्रमांकाची बाब नाही.",
+        "official": "त्या अटीसाठी अधिकृत तपासणी आवश्यक आहे; ती तुम्ही स्वतः पूर्ण करू शकत नाही.",
+        "boundary": "केवळ मार्गदर्शन: अर्ज सादर करणे, OTP, CAPTCHA, पेमेंट किंवा फाइल अपलोड केले जात नाही.",
+    },
+    SupportedLocale.GUJARATI: {
+        "confirm": "પાત્રતાની આ શરતની ખાતરી કરો: {text}",
+        "resolve": "પાત્રતાની આ સમસ્યા ઉકેલો: {text}",
+        "verify_all": "પાત્રતાની દરેક શરત સત્તાવાર સત્તામંડળ પાસે ચકાસો",
+        "prepare": "તૈયાર રાખો: {text}",
+        "confirm_process": "હાલની પ્રક્રિયા અને છેલ્લી તારીખ સત્તાવાર વિભાગ પાસે ખાતરી કરો",
+        "bad_number": "યાદીની આઇટમનો નંબર સમજાયો નહીં.",
+        "no_item": "યાદીમાં તે નંબરની કોઈ આઇટમ નથી.",
+        "official": "તે શરત માટે સત્તાવાર તપાસ જરૂરી છે; તમે જાતે તેને પૂર્ણ કરી શકતા નથી.",
+        "boundary": "માત્ર માર્ગદર્શન: કોઈ અરજી જમા, OTP, CAPTCHA, ચુકવણી અથવા ફાઇલ અપલોડ કરવામાં આવતી નથી.",
+    },
+    SupportedLocale.MALAYALAM: {
+        "confirm": "ഈ അർഹതാ വ്യവസ്ഥ ഉറപ്പാക്കുക: {text}",
+        "resolve": "ഈ അർഹതാ പ്രശ്നം പരിഹരിക്കുക: {text}",
+        "verify_all": "എല്ലാ അർഹതാ വ്യവസ്ഥകളും ഔദ്യോഗിക അധികാരിയോട് സ്ഥിരീകരിക്കുക",
+        "prepare": "തയ്യാറാക്കി വെക്കുക: {text}",
+        "confirm_process": "നിലവിലെ നടപടിക്രമവും അവസാന തീയതിയും ഔദ്യോഗിക വകുപ്പിൽ നിന്ന് ഉറപ്പാക്കുക",
+        "bad_number": "പട്ടികയിലെ ഇനത്തിന്റെ നമ്പർ മനസ്സിലായില്ല.",
+        "no_item": "ആ നമ്പറിൽ പട്ടികയിൽ ഇനമില്ല.",
+        "official": "ആ വ്യവസ്ഥയ്ക്ക് ഔദ്യോഗിക പരിശോധന ആവശ്യമാണ്; നിങ്ങൾക്ക് അത് സ്വയം പൂർത്തിയാക്കാനാവില്ല.",
+        "boundary": "മാർഗനിർദേശം മാത്രം: അപേക്ഷ സമർപ്പണം, OTP, CAPTCHA, പണമടയ്ക്കൽ, ഫയൽ അപ്‌ലോഡ് എന്നിവ ചെയ്യുന്നില്ല.",
+    },
+    SupportedLocale.PUNJABI: {
+        "confirm": "ਯੋਗਤਾ ਦੀ ਇਸ ਸ਼ਰਤ ਦੀ ਪੁਸ਼ਟੀ ਕਰੋ: {text}",
+        "resolve": "ਯੋਗਤਾ ਦੀ ਇਹ ਸਮੱਸਿਆ ਹੱਲ ਕਰੋ: {text}",
+        "verify_all": "ਯੋਗਤਾ ਦੀ ਹਰ ਸ਼ਰਤ ਸਰਕਾਰੀ ਅਥਾਰਟੀ ਤੋਂ ਤਸਦੀਕ ਕਰੋ",
+        "prepare": "ਤਿਆਰ ਰੱਖੋ: {text}",
+        "confirm_process": "ਮੌਜੂਦਾ ਪ੍ਰਕਿਰਿਆ ਅਤੇ ਆਖ਼ਰੀ ਤਾਰੀਖ ਸਰਕਾਰੀ ਵਿਭਾਗ ਤੋਂ ਪੱਕੀ ਕਰੋ",
+        "bad_number": "ਸੂਚੀ ਦੀ ਆਈਟਮ ਦਾ ਨੰਬਰ ਸਮਝ ਨਹੀਂ ਆਇਆ।",
+        "no_item": "ਸੂਚੀ ਵਿੱਚ ਉਸ ਨੰਬਰ ਦੀ ਕੋਈ ਆਈਟਮ ਨਹੀਂ ਹੈ।",
+        "official": "ਉਸ ਸ਼ਰਤ ਲਈ ਸਰਕਾਰੀ ਜਾਂਚ ਜ਼ਰੂਰੀ ਹੈ; ਤੁਸੀਂ ਇਸਨੂੰ ਖੁਦ ਪੂਰਾ ਨਹੀਂ ਕਰ ਸਕਦੇ।",
+        "boundary": "ਸਿਰਫ਼ ਮਾਰਗਦਰਸ਼ਨ: ਕੋਈ ਅਰਜ਼ੀ ਜਮ੍ਹਾਂ, OTP, CAPTCHA, ਭੁਗਤਾਨ ਜਾਂ ਫ਼ਾਈਲ ਅੱਪਲੋਡ ਨਹੀਂ ਕੀਤੀ ਜਾਂਦੀ।",
+    },
+    SupportedLocale.ODIA: {
+        "confirm": "ଯୋଗ୍ୟତାର ଏହି ସର୍ତ୍ତ ନିଶ୍ଚିତ କରନ୍ତୁ: {text}",
+        "resolve": "ଯୋଗ୍ୟତାର ଏହି ସମସ୍ୟା ସମାଧାନ କରନ୍ତୁ: {text}",
+        "verify_all": "ଯୋଗ୍ୟତାର ପ୍ରତ୍ୟେକ ସର୍ତ୍ତ ସରକାରୀ କର୍ତ୍ତୃପକ୍ଷଙ୍କଠାରୁ ଯାଞ୍ଚ କରନ୍ତୁ",
+        "prepare": "ପ୍ରସ୍ତୁତ ରଖନ୍ତୁ: {text}",
+        "confirm_process": "ବର୍ତ୍ତମାନର ପ୍ରକ୍ରିୟା ଓ ଶେଷ ତାରିଖ ସରକାରୀ ବିଭାଗରୁ ନିଶ୍ଚିତ କରନ୍ତୁ",
+        "bad_number": "ତାଲିକା ଆଇଟମ୍ ନମ୍ବର ବୁଝି ହେଲା ନାହିଁ।",
+        "no_item": "ତାଲିକାରେ ସେହି ନମ୍ବରର କୌଣସି ଆଇଟମ୍ ନାହିଁ।",
+        "official": "ସେହି ସର୍ତ୍ତ ପାଇଁ ସରକାରୀ ଯାଞ୍ଚ ଆବଶ୍ୟକ; ଆପଣ ନିଜେ ଏହାକୁ ସମ୍ପୂର୍ଣ୍ଣ କରିପାରିବେ ନାହିଁ।",
+        "boundary": "କେବଳ ମାର୍ଗଦର୍ଶନ: କୌଣସି ଆବେଦନ ଦାଖଲ, OTP, CAPTCHA, ଦେୟ କିମ୍ବା ଫାଇଲ୍ ଅପଲୋଡ୍ କରାଯାଏ ନାହିଁ।",
+    },
+    SupportedLocale.ASSAMESE: {
+        "confirm": "যোগ্যতাৰ এই চৰ্তটো নিশ্চিত কৰক: {text}",
+        "resolve": "যোগ্যতাৰ এই সমস্যাটো সমাধান কৰক: {text}",
+        "verify_all": "যোগ্যতাৰ প্ৰতিটো চৰ্ত চৰকাৰী কৰ্তৃপক্ষৰ পৰা পৰীক্ষা কৰক",
+        "prepare": "সাজু কৰি ৰাখক: {text}",
+        "confirm_process": "বৰ্তমানৰ প্ৰক্ৰিয়া আৰু শেষ তাৰিখ চৰকাৰী বিভাগৰ পৰা নিশ্চিত কৰক",
+        "bad_number": "তালিকাৰ আইটেম নম্বৰটো বুজা নগ'ল।",
+        "no_item": "তালিকাত সেই নম্বৰৰ কোনো আইটেম নাই।",
+        "official": "সেই চৰ্তটোৰ বাবে চৰকাৰী পৰীক্ষা লাগিব; আপুনি নিজে ইয়াক সম্পূৰ্ণ কৰিব নোৱাৰে।",
+        "boundary": "কেৱল নিৰ্দেশনা: কোনো আবেদন দাখিল, OTP, CAPTCHA, পৰিশোধ বা ফাইল আপল'ড কৰা নহয়।",
+    },
+}
+
+
 def is_progress_message(message: str) -> bool:
     return bool(_COMPLETE_STEP.search(message) or _REOPEN_STEP.search(message))
 
@@ -109,10 +235,15 @@ def _item(
     can_complete: bool = True,
     status: ChecklistStatus = "pending",
     evidence: str | None = None,
+    key: str | None = None,
 ) -> ChecklistItem:
-    clean_title = " ".join(title.split()).strip(" -*.")[:240]
+    def clean(value: str) -> str:
+        return " ".join(value.split()).strip(" -*.")[:240]
+
+    clean_title = clean(title)
     return ChecklistItem(
-        item_id=_item_id(scheme_id, kind, clean_title),
+        # The key is the same in every language, so progress survives a language change.
+        item_id=_item_id(scheme_id, kind, clean(key or title)),
         kind=kind,
         title=clean_title,
         status=status,
@@ -168,7 +299,10 @@ def build_application_checklist(
     *,
     existing: Mapping[str, object] | None = None,
     eligibility: Mapping[str, object] | None = None,
+    locale: SupportedLocale = SupportedLocale.ENGLISH,
 ) -> ApplicationChecklist:
+    text_for = _TEXT[locale]
+    english = _TEXT[SupportedLocale.ENGLISH]
     if not evidence:
         raise ValueError("application checklist requires scheme evidence")
     selected = evidence[0]
@@ -187,16 +321,19 @@ def build_application_checklist(
             explanation = criterion.get("explanation")
             if not isinstance(explanation, str) or not explanation.strip():
                 continue
-            title = (
-                f"Resolve eligibility concern: {explanation}"
-                if criterion.get("status") == "not_met"
-                else f"Confirm eligibility condition: {explanation}"
+            concern = "resolve" if criterion.get("status") == "not_met" else "confirm"
+            title = text_for[concern].format(text=explanation)
+            condition = (
+                f"{criterion.get('fact_key')} {criterion['operator']} {criterion.get('expected')}"
+                if criterion.get("operator")
+                else str(criterion.get("evidence") or explanation)
             )
             items.append(
                 _item(
                     scheme_id,
                     "eligibility",
                     title,
+                    key=f"{concern} {condition}",
                     can_complete=False,
                     status="needs_review",
                     evidence=(
@@ -213,7 +350,8 @@ def build_application_checklist(
             _item(
                 scheme_id,
                 "eligibility",
-                "Verify every eligibility condition with the official authority",
+                text_for["verify_all"],
+                key=english["verify_all"],
                 can_complete=False,
                 status="needs_review",
             )
@@ -233,7 +371,12 @@ def build_application_checklist(
                 if len(documents) >= 25:
                     break
     for document in documents:
-        items.append(_item(scheme_id, "document", f"Prepare: {document}"))
+        items.append(_item(
+            scheme_id,
+            "document",
+            text_for["prepare"].format(text=document),
+            key=english["prepare"].format(text=document),
+        ))
 
     application_sources = [
         source
@@ -271,7 +414,8 @@ def build_application_checklist(
             _item(
                 scheme_id,
                 "verification",
-                "Confirm the current process and deadline with the official department",
+                text_for["confirm_process"],
+                key=english["confirm_process"],
                 can_complete=False,
                 status="needs_review",
             )
@@ -304,6 +448,8 @@ def build_application_checklist(
 def update_application_progress(
     checklist: ApplicationChecklist,
     message: str,
+    *,
+    locale: SupportedLocale = SupportedLocale.ENGLISH,
 ) -> tuple[ApplicationChecklist, bool, str | None]:
     complete_match = _COMPLETE_STEP.search(message)
     reopen_match = _REOPEN_STEP.search(message)
@@ -312,24 +458,28 @@ def update_application_progress(
         return checklist, False, None
     index_text = next((group for group in match.groups() if group), None)
     if index_text is None:
-        return checklist, False, "The checklist item number was not understood."
+        return checklist, False, _TEXT[locale]["bad_number"]
     index = int(index_text) - 1
     if not 0 <= index < len(checklist.items):
-        return checklist, False, "That checklist item number does not exist."
+        return checklist, False, _TEXT[locale]["no_item"]
     selected = checklist.items[index]
     if not selected.can_complete:
-        return checklist, False, "That condition requires official review and cannot be self-completed."
+        return checklist, False, _TEXT[locale]["official"]
     new_status: ChecklistStatus = "completed" if complete_match else "pending"
     if selected.status == new_status:
         return checklist, False, None
+    return _with_status(checklist, index, new_status), True, None
+
+
+def _with_status(
+    checklist: ApplicationChecklist,
+    index: int,
+    status: ChecklistStatus,
+) -> ApplicationChecklist:
     items = list(checklist.items)
-    items[index] = replace(selected, status=new_status)
+    items[index] = replace(items[index], status=status)
     completed = sum(item.status == "completed" for item in items)
-    return (
-        replace(checklist, items=tuple(items), completed_count=completed),
-        True,
-        None,
-    )
+    return replace(checklist, items=tuple(items), completed_count=completed)
 
 
 def restore_application_checklist(
@@ -386,23 +536,51 @@ def restore_application_checklist(
     )
 
 
+def set_item_completed(
+    saved_checklist: Mapping[str, object],
+    item_id: str,
+    completed: bool,
+    *,
+    locale: SupportedLocale,
+) -> ApplicationAssistanceResult:
+    checklist = restore_application_checklist(saved_checklist)
+    index = next(
+        (position for position, item in enumerate(checklist.items) if item.item_id == item_id),
+        None,
+    )
+    if index is None:
+        raise ValueError(_TEXT[locale]["no_item"])
+    if not checklist.items[index].can_complete:
+        raise ValueError(_TEXT[locale]["official"])
+    status: ChecklistStatus = "completed" if completed else "pending"
+    changed = checklist.items[index].status != status
+    return ApplicationAssistanceResult(
+        checklist=_with_status(checklist, index, status),
+        progress_updated=changed,
+        update_error=None,
+        action_blocked=False,
+        safety_boundary=_TEXT[locale]["boundary"],
+    )
+
+
 def resume_application_assistance(
     saved_checklist: Mapping[str, object],
     message: str,
+    *,
+    locale: SupportedLocale = SupportedLocale.ENGLISH,
 ) -> ApplicationAssistanceResult:
     checklist = restore_application_checklist(saved_checklist)
     checklist, progress_updated, update_error = update_application_progress(
         checklist,
         message,
+        locale=locale,
     )
     return ApplicationAssistanceResult(
         checklist=checklist,
         progress_updated=progress_updated,
         update_error=update_error,
         action_blocked=bool(_PROHIBITED_ACTION.search(message)),
-        safety_boundary=(
-            "Guidance only: no submission, OTP, CAPTCHA, payment, or file upload is performed."
-        ),
+        safety_boundary=_TEXT[locale]["boundary"],
     )
 
 
@@ -412,22 +590,23 @@ def prepare_application_assistance(
     *,
     existing: Mapping[str, object] | None = None,
     eligibility: Mapping[str, object] | None = None,
+    locale: SupportedLocale = SupportedLocale.ENGLISH,
 ) -> ApplicationAssistanceResult:
     checklist = build_application_checklist(
         evidence,
         existing=existing,
         eligibility=eligibility,
+        locale=locale,
     )
     checklist, progress_updated, update_error = update_application_progress(
         checklist,
         message,
+        locale=locale,
     )
     return ApplicationAssistanceResult(
         checklist=checklist,
         progress_updated=progress_updated,
         update_error=update_error,
         action_blocked=bool(_PROHIBITED_ACTION.search(message)),
-        safety_boundary=(
-            "Guidance only: no submission, OTP, CAPTCHA, payment, or file upload is performed."
-        ),
+        safety_boundary=_TEXT[locale]["boundary"],
     )

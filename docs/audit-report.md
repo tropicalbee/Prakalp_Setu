@@ -103,13 +103,13 @@ These need your approval or a resource I do not have.
 | Item | Why it matters | What is needed |
 | --- | --- | --- |
 | Firebase key permissions | The admin key sits in the project folder. Git history shows it was never committed, but I could not check what it is allowed to do. | Review its roles in the Firebase console. |
-| Scheme source links | All 4,594 records have no source URL, publication status, or document list, so every answer says official verification is needed and "likely" can never appear. | Confirm where the data came from. If it is myScheme, the slugs may map to official URLs, but that needs your review. |
+| Scheme source links | The data came from myScheme and is unverified, so every answer says official verification is needed and "likely" can never appear. Cards now link to the myScheme page and to a government address in the text, both labelled as not verified. | Review a sample of links by hand. |
 | Groq capacity | Repeated evaluation runs used up the budget for `gpt-oss-120b` in one day. The app stays usable, but users then see sources without a summary. | A paid tier, or set `GROQ_ROUTER_MODEL` to a smaller model. `gpt-oss-20b` scored as well in the final run. |
 | Firestore TTL | `expires_at` is written, but the cleanup policy lives in Firebase. | Turn on a TTL policy for `chats.expires_at`. |
 | Better models | A multilingual embedding model and a cross-encoder reranker should lift paraphrase search. | Approve the downloads and a full reindex. |
 | Native speaker review | I wrote the interface strings, and one Tamil test answer mistranslated a word. | A reviewer for each language. |
 | Voice replies in every language | Browsers lack voices for several languages, such as Assamese. | Approve a paid text-to-speech service. |
-| Trim dependencies | Project code never imports `gradio`, and no installed package requires it. | Approve the removal and a clean reinstall. |
+| Trim dependencies | `gradio` and eight packages only it uses are out of `requirements.txt`. They are still installed in `.venv`. | A clean reinstall when convenient. |
 
 ## Cleanup for you to run
 

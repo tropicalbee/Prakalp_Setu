@@ -7,6 +7,8 @@ Without --index only the methods that need no embedding model run.
 Results go to docs/evaluation/retrieval-<method>.json, one file per method.
 
 Tune with the dev paraphrases. Pass --held-out only to score a finished configuration.
+--unseen scores tests/unseen_questions.json and reports totals only, so tuning stays blind.
+--methods bm25+names,hybrid shortens a run. An existing results file is never overwritten.
 """
 
 from __future__ import annotations
@@ -43,6 +45,9 @@ from scheme_ingestion import (  # noqa: E402
 
 
 RESULTS_DIRECTORY = PROJECT_ROOT / "docs" / "evaluation"
+UNSEEN_PATH = PROJECT_ROOT / "tests" / "unseen_questions.json"
+METHODS = ("bm25", "bm25+names", "vector", "hybrid")
+VECTOR_METHODS = frozenset({"vector", "hybrid"})
 
 
 @dataclass(frozen=True)
@@ -378,6 +383,25 @@ def configure_method(service: SchemeSearchService, method: str) -> SchemeSearchS
     return service
 
 
+def first_rank(response, expected_ids: frozenset[str]) -> int | None:
+    """Position of the first accepted scheme among the distinct schemes returned."""
+
+    schemes = dict.fromkeys(item.scheme_id for item in response.evidence)
+    return next(
+        (position for position, scheme_id in enumerate(schemes, start=1) if scheme_id in expected_ids),
+        None,
+    )
+
+
+def rank_totals(ranks: Sequence[int | None]) -> dict[str, object]:
+    return {
+        "cases": len(ranks),
+        "found": sum(rank is not None for rank in ranks),
+        "first": sum(rank == 1 for rank in ranks),
+        "mrr": round(statistics.fmean(1 / rank if rank else 0.0 for rank in ranks), 3) if ranks else 0.0,
+    }
+
+
 def measure_paraphrases(
     service: SchemeSearchService,
     records: Sequence[SchemeRecord],
@@ -385,29 +409,57 @@ def measure_paraphrases(
 ) -> dict[str, object]:
     """Score what the chat app receives: distinct schemes at its real result limit."""
 
-    reciprocal_ranks: list[float] = []
+    ranks: list[int | None] = []
     misses: list[dict[str, object]] = []
     for case, resolved in zip(cases, evaluation_cases(records, cases)):
         response = service.search(case.query, filters=resolved.filters, limit=APP_RESULT_LIMIT)
-        schemes = list(dict.fromkeys(item.scheme_id for item in response.evidence))
-        rank = next(
-            (
-                position
-                for position, scheme_id in enumerate(schemes, start=1)
-                if scheme_id in resolved.expected_scheme_ids
-            ),
-            None,
-        )
-        reciprocal_ranks.append(1 / rank if rank else 0.0)
+        rank = first_rank(response, resolved.expected_scheme_ids)
+        ranks.append(rank)
         if rank is None:
             names = list(dict.fromkeys(item.scheme_name for item in response.evidence))
             misses.append({"query": case.query, "rejected": response.rejected, "got": names[:3]})
+    return {**rank_totals(ranks), "misses": misses}
+
+
+def measure_unseen(
+    service: SchemeSearchService,
+    records: Sequence[SchemeRecord],
+    question_set: dict[str, list[dict[str, object]]],
+) -> dict[str, object]:
+    """Score the blind set and return totals only: no query, name, id or miss."""
+
+    questions = question_set["questions"]
+    cases = [
+        GoldenCase(item["query"], tuple(item["expected_scheme_names"]), item["state"])
+        for item in questions
+    ]
+    try:
+        resolved = evaluation_cases(records, cases)
+    except ValueError:
+        # The original message lists scheme names from the blind set.
+        raise ValueError("the unseen set references unknown schemes") from None
+    ranks: list[tuple[dict[str, object], int | None]] = []
+    for item, case in zip(questions, resolved):
+        response = service.search(case.query, filters=case.filters, limit=APP_RESULT_LIMIT)
+        ranks.append((item, first_rank(response, case.expected_scheme_ids)))
+
+    def totals(keep) -> dict[str, object]:
+        return rank_totals([rank for item, rank in ranks if keep(item)])
+
+    off_topic = question_set["off_topic"]
     return {
-        "cases": len(cases),
-        "found": sum(rank > 0 for rank in reciprocal_ranks),
-        "first": sum(rank == 1 for rank in reciprocal_ranks),
-        "mrr": round(statistics.fmean(reciprocal_ranks), 3),
-        "misses": misses,
+        "all": totals(lambda item: True),
+        "english": totals(lambda item: item["language"] == "en"),
+        "indian": totals(lambda item: item["language"] != "en"),
+        "state_filtered": totals(lambda item: item["state"] is not None),
+        "no_state_filter": totals(lambda item: item["state"] is None),
+        "off_topic": {
+            "cases": len(off_topic),
+            "rejected": sum(
+                service.search(item["query"], limit=APP_RESULT_LIMIT).rejected
+                for item in off_topic
+            ),
+        },
     }
 
 
@@ -454,6 +506,7 @@ def measure(
         "hit_at_1": round(top_hits / positives, 3),
         "latency_ms": {
             "median": round(statistics.median(latencies), 1),
+            "p95": round(statistics.quantiles(latencies, n=20, method="inclusive")[-1], 1),
             "max": round(max(latencies), 1),
         },
         "misses": misses,
@@ -467,7 +520,7 @@ def print_result(result: dict[str, object]) -> None:
         f"{result['method']:12} recall@10={overall['recall_at_limit']:.3f} "
         f"mrr={overall['mean_reciprocal_rank']:.3f} hit@1={result['hit_at_1']:.3f} "
         f"rejection={overall['rejection_accuracy']:.3f} "
-        f"median={result['latency_ms']['median']}ms"
+        f"median={result['latency_ms']['median']}ms p95={result['latency_ms']['p95']}ms"
     )
     for miss in result["misses"]:
         print(f"    MISS {miss['query']!r} got={miss['got'][:2]}")
@@ -483,6 +536,41 @@ def print_result(result: dict[str, object]) -> None:
             continue
         for miss in scores["misses"]:
             print(f"    {name} MISS {miss['query']!r} got={miss['got'][:2]}")
+    if "build_seconds" in result:
+        print(f"    index build {result['build_seconds']}s")
+    for name, scores in result.get("unseen", {}).items():
+        if name == "off_topic":
+            print(f"    unseen off_topic: rejected {scores['rejected']}/{scores['cases']}")
+            continue
+        print(
+            f"    unseen {name}: found {scores['found']}/{scores['cases']} "
+            f"first {scores['first']}/{scores['cases']} mrr={scores['mrr']:.3f}"
+        )
+
+
+def selected_methods(requested: str | None, *, has_index: bool) -> list[str]:
+    if requested is None:
+        return [method for method in METHODS if has_index or method not in VECTOR_METHODS]
+    methods = [method.strip() for method in requested.split(",") if method.strip()]
+    if not methods or set(methods) - set(METHODS):
+        raise ValueError(f"methods must be among: {', '.join(METHODS)}")
+    if not has_index and VECTOR_METHODS.intersection(methods):
+        raise ValueError("vector and hybrid need --index")
+    return methods
+
+
+def result_path(name: str) -> Path:
+    """First free file name for a run, so earlier records are kept."""
+
+    stem = "retrieval-" + "".join(
+        character if character.isalnum() or character in "-_." else "-" for character in name
+    )
+    path = RESULTS_DIRECTORY / f"{stem}.json"
+    number = 2
+    while path.exists():
+        path = RESULTS_DIRECTORY / f"{stem}-{number}.json"
+        number += 1
+    return path
 
 
 def main() -> int:
@@ -490,7 +578,16 @@ def main() -> int:
     parser.add_argument("--index", type=Path, help="versioned Chroma index for vector methods")
     parser.add_argument("--record", action="store_true", help="save results under docs/evaluation")
     parser.add_argument("--only", help="run one method: bm25, bm25+names, vector, hybrid")
-    parser.add_argument("--label", help="save under this name instead of the method name")
+    parser.add_argument("--methods", help="comma separated methods to run; default all")
+    parser.add_argument(
+        "--label",
+        help="name of this run in the file name and JSON; the method is appended when several run",
+    )
+    parser.add_argument(
+        "--unseen",
+        action="store_true",
+        help="also score tests/unseen_questions.json, totals only",
+    )
     parser.add_argument("--reranker", help="cross-encoder model for the hybrid method")
     parser.add_argument(
         "--held-out",
@@ -498,6 +595,15 @@ def main() -> int:
         help="also score the held-out paraphrases; leave off while tuning",
     )
     arguments = parser.parse_args()
+    if arguments.only and arguments.methods:
+        parser.error("use --only or --methods, not both")
+    try:
+        methods = selected_methods(
+            arguments.only or arguments.methods, has_index=arguments.index is not None
+        )
+    except ValueError as error:
+        parser.error(str(error))
+    unseen = json.loads(UNSEEN_PATH.read_text(encoding="utf-8")) if arguments.unseen else None
 
     records, aliases = load_dataset()
     vector_search = None
@@ -510,14 +616,9 @@ def main() -> int:
         multilingual_vectors = embedding_is_multilingual(index_embedding_model(index_path))
     reranker = cross_encoder_reranker(arguments.reranker) if arguments.reranker else None
 
-    methods = ["bm25", "bm25+names"]
-    if vector_search is not None:
-        methods.extend(["vector", "hybrid"])
-    if arguments.only:
-        methods = [arguments.only]
-
     for method in methods:
-        uses_vectors = method in {"vector", "hybrid"}
+        uses_vectors = method in VECTOR_METHODS
+        started = time.perf_counter()
         service = build_service(
             records,
             aliases,
@@ -525,20 +626,22 @@ def main() -> int:
             reranker=reranker if method == "hybrid" else None,
             multilingual_vectors=multilingual_vectors,
         )
-        result = measure(
-            configure_method(service, method),
-            records,
-            arguments.label or method,
-            include_held_out=arguments.held_out,
-        )
+        build_seconds = round(time.perf_counter() - started, 1)
+        service = configure_method(service, method)
+        result = measure(service, records, method, include_held_out=arguments.held_out)
+        result["build_seconds"] = build_seconds
+        if arguments.label:
+            result["label"] = arguments.label
+        if unseen is not None:
+            result["unseen"] = measure_unseen(service, records, unseen)
         print_result(result)
         if arguments.record:
             RESULTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
-            name = (arguments.label or method).replace("+", "-")
-            (RESULTS_DIRECTORY / f"retrieval-{name}.json").write_text(
-                json.dumps(result, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            name = arguments.label or method
+            if arguments.label and len(methods) > 1:
+                name = f"{arguments.label}-{method}"
+            with result_path(name).open("x", encoding="utf-8") as output:
+                output.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return 0
 
 

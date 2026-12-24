@@ -12,3 +12,9 @@ scheme_db/
 scheme_db_versions/
 data/
 frontend/dist/
+
+# Scratch files
+.scratch/
+
+# Local working documents
+docs/

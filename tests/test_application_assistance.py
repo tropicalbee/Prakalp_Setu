@@ -1,9 +1,11 @@
 import unittest
 
+from api_contracts import SupportedLocale
 from application_assistance import (
     build_application_checklist,
     prepare_application_assistance,
     resume_application_assistance,
+    set_item_completed,
     update_application_progress,
 )
 
@@ -111,6 +113,50 @@ class ApplicationAssistanceTests(unittest.TestCase):
                 self.assertTrue(
                     prepare_application_assistance(evidence(), request).action_blocked
                 )
+
+
+class LocalizationTests(unittest.TestCase):
+    def test_generated_text_is_localized_and_ids_do_not_change(self) -> None:
+        eligibility = {"criteria": [{
+            "status": "unknown", "explanation": "x", "operator": "manual_review",
+            "fact_key": None, "expected": None,
+        }]}
+        english = build_application_checklist(evidence(), eligibility=eligibility)
+        english_boundary = prepare_application_assistance(evidence(), "").safety_boundary
+        for locale in SupportedLocale:
+            if locale is SupportedLocale.ENGLISH:
+                continue
+            with self.subTest(locale=locale):
+                result = prepare_application_assistance(
+                    evidence(), "Mark item 99 complete", eligibility=eligibility, locale=locale
+                )
+                items = result.checklist.items
+                self.assertEqual(
+                    [item.item_id for item in items], [item.item_id for item in english.items]
+                )
+                self.assertNotEqual(items[0].title, english.items[0].title)
+                self.assertNotEqual(items[1].title, english.items[1].title)
+                self.assertEqual(items[-1].title, english.items[-1].title)
+                self.assertNotEqual(result.safety_boundary, english_boundary)
+                self.assertNotEqual(result.update_error, "That checklist item number does not exist.")
+                resumed = resume_application_assistance(
+                    result.checklist.to_dict(), "Mark item 2 complete", locale=locale
+                )
+                self.assertNotEqual(resumed.safety_boundary, english_boundary)
+
+    def test_set_item_completed_by_id(self) -> None:
+        saved = build_application_checklist(evidence()).to_dict()
+        review_id, document_id = saved["items"][0]["item_id"], saved["items"][1]["item_id"]
+        done = set_item_completed(saved, document_id, True, locale=SupportedLocale.ENGLISH)
+        self.assertTrue(done.progress_updated)
+        self.assertEqual(done.checklist.completed_count, 1)
+        reopened = set_item_completed(
+            done.checklist.to_dict(), document_id, False, locale=SupportedLocale.ENGLISH
+        )
+        self.assertEqual(reopened.checklist.completed_count, 0)
+        for item_id in ("missing", review_id):
+            with self.subTest(item_id=item_id), self.assertRaises(ValueError):
+                set_item_completed(saved, item_id, True, locale=SupportedLocale.ENGLISH)
 
 
 if __name__ == "__main__":

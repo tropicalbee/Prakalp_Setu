@@ -30,6 +30,42 @@ class RedactionTests(unittest.TestCase):
         self.assertEqual(result.redacted_categories, ())
 
 
+    def test_voter_id_and_spaced_mobile_numbers_are_redacted(self) -> None:
+        for number in (
+            "9876 543210",
+            "98765-43210",
+            "+91 98 7654 3210",
+            "\u096f\u096e\u096d\u096c\u096b \u096a\u0969\u0968\u0967\u0966",
+            "\u09ef\u09ee\u09ed\u09ec\u09eb\u09ea\u09e9\u09e8\u09e7\u09e6",
+        ):
+            with self.subTest(number=number.encode("unicode_escape")):
+                result = redact_sensitive_text(f"call {number} today")
+                self.assertEqual(result.text, "call [PHONE REDACTED] today")
+
+        result = redact_sensitive_text("voter id abc1234567.")
+        self.assertEqual(result.text, "voter id [VOTER ID REDACTED].")
+        self.assertEqual(result.redacted_categories, ("voter_id",))
+
+    def test_amounts_are_not_mistaken_for_identifiers(self) -> None:
+        for message in (
+            "\u20b99876543210",
+            "Rs 9876543210",
+            "income 987654321098",
+            "INR1500000",
+            "code XABC1234567",
+        ):
+            with self.subTest(message=message.encode("unicode_escape")):
+                self.assertEqual(redact_sensitive_text(message).text, message)
+
+
+    def test_income_ranges_are_kept_while_mobile_numbers_are_redacted(self) -> None:
+        for message in ("income 60000-80000", "between 75000 90000 a year"):
+            with self.subTest(message=message):
+                self.assertEqual(redact_sensitive_text(message).text, message)
+
+        self.assertEqual(redact_sensitive_text("98765-43210").text, "[PHONE REDACTED]")
+
+
 class PrivacySettingsTests(unittest.TestCase):
     def test_retention_settings_are_bounded_and_configurable(self) -> None:
         settings = PrivacySettings.from_environment(

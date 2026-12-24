@@ -1,0 +1,27 @@
+
+hybrid       recall@10=0.909 mrr=0.910 hit@1=0.900 rejection=0.600 median=317.5ms p95=458.9ms
+    MISS 'loan to start a small business without collateral' got=['Micro Finance Scheme (GNDTDC)', 'Term Loan Scheme (GNDTDC)']
+    FALSE ACCEPT 'what is the capital of France' got=['Raman-Charpak Fellowship']
+    FALSE ACCEPT 'who won the cricket world cup' got=['Scheme For Arjuna Awards For Outstanding Performance In Sports And Games']
+    paraphrase dev: found 12/14 first 10/14 mrr=0.774
+    paraphrase indian_languages: found 0/10 first 0/10 mrr=0.000
+    paraphrase misspelled_names: found 14/14 first 12/14 mrr=0.929
+    dev MISS 'loan to start a small business without collateral' got=['Micro Finance Scheme (GNDTDC)', 'Term Loan Scheme (GNDTDC)']
+    dev MISS 'money for the family when the main earner dies' got=[]
+    indian_languages MISS 'गरीब परिवारों के लिए अस्पताल में मुफ्त इलाज' got=[]
+    indian_languages MISS 'গর্ভবতী মহিলাদের প্রথম সন্তানের জন্য আর্থিক সহায়তা' got=[]
+    indian_languages MISS 'ஏழை பெண்களுக்கு இலவச சமையல் எரிவாயு இணைப்பு' got=[]
+    indian_languages MISS 'వరద లేదా కరువు వల్ల పంట నష్టపోతే బీమా' got=[]
+    indian_languages MISS 'अतिशय कमी वार्षिक हप्त्यात अपघात विमा' got=[]
+    indian_languages MISS 'જમીન ધરાવતા ખેડૂતોને વર્ષે છ હજાર રૂપિયાની આવક સહાય' got=[]
+    indian_languages MISS 'തെരുവ് കച്ചവടക്കാർക്ക് പ്രവർത്തന മൂലധന വായ്പ' got=[]
+    indian_languages MISS 'ਅਸੰਗਠਿਤ ਖੇਤਰ ਦੇ ਲੋਕਾਂ ਲਈ ਸੱਠ ਸਾਲ ਤੋਂ ਬਾਅਦ ਪੈਨਸ਼ਨ' got=[]
+    indian_languages MISS 'ବିନା ବନ୍ଧକରେ ଛୋଟ ବ୍ୟବସାୟ ଆରମ୍ଭ କରିବା ପାଇଁ ଋଣ' got=[]
+    indian_languages MISS "পৰিয়ালৰ মূল উপাৰ্জনকাৰীৰ মৃত্যু হ'লে ধন সাহায্য" got=[]
+    index build 25.2s
+    unseen all: found 12/60 first 11/60 mrr=0.192
+    unseen english: found 12/40 first 11/40 mrr=0.287
+    unseen indian: found 0/20 first 0/20 mrr=0.000
+    unseen state_filtered: found 3/22 first 3/22 mrr=0.136
+    unseen no_state_filter: found 9/38 first 8/38 mrr=0.224
+    unseen off_topic: rejected 13/15

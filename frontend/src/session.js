@@ -59,28 +59,44 @@ export const requestSessionResume = async (apiBaseUrl, conversationId) => {
     const error = new Error('The saved conversation could not be restored.');
     error.code = response.status === 401 || response.status === 403
       ? 'resume_unavailable' : 'resume_failed';
+    if (response.status === 429) error.retryAfter = Number(response.headers.get('Retry-After')) || 0;
     throw error;
   }
   return sessionFromResponse(await response.json());
 };
 
+// Checklist ticks used to be sent as these chat messages; they are not part of the conversation.
+const LEGACY_TICK = /^(Mark item \d+ complete|Reopen item \d+ as pending)$/;
+
 export const messagesFromHistory = (
   turns,
   interruptedLabel = 'This reply was interrupted. You can retry it.',
-) => turns.flatMap((turn) => {
-  const messages = [{ role: 'user', content: turn.user_message, requestId: turn.request_id }];
+) => turns.reduce((messages, turn) => {
+  if (LEGACY_TICK.test(turn.user_message)) {
+    // The tick's reply holds the newer checklist state, so keep that on the earlier card.
+    const application = turn.status === 'completed' && turn.result?.application;
+    const index = messages.findLastIndex((message) => message.application?.checklist);
+    if (application?.checklist && index >= 0) messages[index] = { ...messages[index], application };
+    return messages;
+  }
+  messages.push({
+    id: turn.request_id, role: 'user', content: turn.user_message, requestId: turn.request_id,
+  });
+  const reply = { id: `${turn.request_id}:reply`, role: 'bot' };
   if (turn.status === 'completed' && turn.assistant_message) {
     messages.push({
-      role: 'bot', content: turn.assistant_message,
+      ...reply, content: turn.assistant_message,
       sources: turn.sources || [],
       eligibility: turn.result?.eligibility,
       application: turn.result?.application,
+      redacted: turn.user_message.includes('REDACTED]'),
     });
   } else {
     messages.push({
-      role: 'bot', content: interruptedLabel,
+      ...reply, content: interruptedLabel,
+      redacted: turn.user_message.includes('REDACTED]'),
       retryText: turn.user_message, requestId: turn.request_id, locale: turn.locale,
     });
   }
   return messages;
-});
+}, []);

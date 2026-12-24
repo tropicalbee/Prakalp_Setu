@@ -635,6 +635,156 @@ def stable_chunk_id(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_FAQ_PATTERN = re.compile(r"^Q:[ \t]*(.*?)\nA:[ \t]*(.*?)(?=\nQ:|\Z)", re.MULTILINE | re.DOTALL)
+_DOCUMENT_QUESTION_PATTERN = re.compile(
+    r"^(?:(?:what|which)(?: are| is)?(?: all)?(?: the)?"
+    r"(?: (?:required|necessary|mandatory|essential|supporting|important))* "
+    r"(?:documents|documentation)\b"
+    r"|are there any (?:specific )?documents (?:required|needed)\b"
+    r"|(?:list of )?(?:required )?documents(?: required| needed)?\s*[?:]?$)",
+    re.IGNORECASE,
+)
+# Questions about one stage, case or rule, not the documents needed to apply.
+_SPECIFIC_QUESTION_PATTERN = re.compile(
+    r"\b(?:when|where|who|how|why|if|deadline|last date|verif\w*|additional\w*|other than|"
+    r"after|renew\w*|appeals?|claim\w*|complet\w+ of|completion|reimburs\w*|disburs\w*|"
+    r"maturity|instal?lments?|second|final|release|withdraw\w*|selected|selection|interview|"
+    r"counsell?ing|joining|sanction\w*|wrong|incomplete|format|upload\w*|self.attest\w*|"
+    r"mandatory to|prove|proof|purpose|verification|not required)\b",
+    re.IGNORECASE,
+)
+_ITEM_MARKER_PATTERN = re.compile(
+    r"^\s*(?:(?:step\s*)?\d{1,2}\s*(?:[.):\]]|-(?=\s))|\d{1,2}(?=\s+(?!Digit)(?-i:[A-Z]))|\(\w{1,4}\)|[a-z][.)](?=\s)|"
+    r"[ivx]{1,4}[.)](?=\s)|[-*\u2022\u25cf\u25aa\u27a2\u00b7])\s*",
+    re.IGNORECASE,
+)
+_LEAD_IN_PATTERN = re.compile(
+    r"^[^:;()]*?\bdocuments?\b[^,:;()]*,?\s+(?:includes?|including|are|namely)\b\s*:?\s*"
+    r"|^[^,;():]*?\b(?:need|needs|required) to (?:submit|provide|furnish|attach|produce|upload)\b:?\s*"
+    r"|^[^,;():]*?\b(?:includes?|including|provide|submit|need(?:s|ed)?|furnish|attach|requires?|"
+    r"required|produce|upload)\b(?!\s+(?:to|for|in|at|by)\b)(?:\s+(?:includes?|are)\b)?\s*:?\s*"
+    r"|^[^:.]{0,200}\bfollowing[^:.]{0,80}:\s*",
+    re.IGNORECASE,
+)
+_DOCUMENT_NOUN_PATTERN = re.compile(
+    r"\b(?:certificates?|cards?|proofs?|documents?|passbook|photo(?:graph)?s?|photocopy|form|"
+    r"reports?|cop(?:y|ies)|affidavit|declaration|receipts?|mark\W?sheets?|letter|details|"
+    r"records?|licen[cs]e|passport|aadhaa?r|pan|id|identity|identification|statement|"
+    r"quotations?|bills?|estimate|agreement|deed|resume|undertaking|number|registration|"
+    r"cheque|invoice|voucher|plan|book)\b",
+    re.IGNORECASE,
+)
+# Words that mark a sentence or a choice rather than the name of a document.
+_NOT_AN_ITEM_PATTERN = re.compile(
+    r"^(?:or|as|if|in|for|the same|which|who|where|when|however|please|note|including|include|"
+    r"with|mandatory|required|necessary|needed|several|(?:the |all )?documents?|denotes|during|at|after|before)\b|\bas (?:per|mentioned)\b"
+    r"|\b(?:is|are|be|been|will|shall|should|must|can|may|might|need|needs|submit\w*|"
+    r"provide[ds]?|apply|applicants?|you|your|we|see|refer|visit|guidelines|website|portal|"
+    r"such as|like|e\.g|either|any one|one of|following)\b|https?:|:$|\?",
+    re.IGNORECASE,
+)
+_FILLER_ITEM_PATTERN = re.compile(
+    r"^(?:etc\.?|(?:and |any |among )?(?:others?|additional)\b.*|"
+    r"any .*(?:specified|asked|prescribed)\b.*)$",
+    re.IGNORECASE,
+)
+_BRACKETED_PATTERN = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# Two list items glued together by a full stop with no space after it.
+_JOINED_ITEMS_PATTERN = re.compile(r"(?<=[a-z)]{3})\.(?=[A-Z])|(?<=\))\s?-\s(?=[A-Z])")
+# A person or a payment with no document word is a list that was split wrongly.
+_PERSON_OR_FEE_PATTERN = re.compile(
+    r"\b(?:officer|bride|bridegroom|groom|mother|father|fees?)\b",
+    re.IGNORECASE,
+)
+# The answer offers a choice, so its entries are not all required.
+_CHOICE_ANSWER_PATTERN = re.compile(
+    r"\b(?:acceptable documents|any one|any of the following|one of the following)\b",
+    re.IGNORECASE,
+)
+MAX_DOCUMENTS = 25
+MAX_DOCUMENT_CHARS = 150
+
+
+def _split_outside_brackets(text: str) -> list[str]:
+    parts, depth, start = [], 0, 0
+    for position, character in enumerate(text):
+        if character in "([":
+            depth += 1
+        elif character in ")]":
+            depth -= 1
+        elif character == "," and depth <= 0:
+            parts.append(text[start:position])
+            start = position + 1
+    return [*parts, text[start:]]
+
+
+def _clean_item(text: str) -> str:
+    item = _ITEM_MARKER_PATTERN.sub("", text.strip())
+    item = re.sub(r"\s+and (?:any )?other (?:\w+ )?documents?\b.*$|\s+along with other documents?\b.*$", "", item, flags=re.IGNORECASE)
+    item = re.sub(r"^(?:and\s+)?(?:along with|as well as)\s+", "", item)
+    item = re.sub(r"\s+(?:while|when|at the time of) appl\w+\b.*$", "", item)
+    item = re.sub(r"\s+(?:is|are) (?:required|needed|necessary|mandatory)\b[^,]*$", "", item)
+    item = re.sub(r"^(?:and\s+)?(?:your|their)\s+", "", item)
+    item = re.sub(r"^and\s+|[\s,]+etc\b\.?|(?:[;,]\s*(?:and)?|\s+and)$", "", item.strip())
+    return item.strip().rstrip(" .;,")
+
+
+def _document_items(answer: str) -> list[str]:
+    text = plain_scheme_text(normalize_text(html.unescape(answer)))
+    text = re.sub(r"^answer\s*:\s*", "", text, flags=re.IGNORECASE)
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    marked = [line for line in lines if _ITEM_MARKER_PATTERN.match(line)]
+    if len(marked) >= 2:
+        # An unmarked line after the list starts may be a wrapped item or a second list.
+        tail = lines[lines.index(marked[0]):]
+        if any(line not in marked and not line.lower().startswith("note") for line in tail):
+            return []
+        return [part for line in marked for part in _JOINED_ITEMS_PATTERN.split(line)]
+    if lines and (lines[0].endswith(":") or re.search(r"\bfollowing\b[^,]*[.:]$", lines[0])):
+        lines = lines[1:]
+    if len(lines) >= 2:
+        return [part for line in lines for part in _JOINED_ITEMS_PATTERN.split(line)]
+    if not lines:
+        return []
+    prose = _LEAD_IN_PATTERN.sub("", re.sub(r"^yes,\s*", "", lines[0], flags=re.IGNORECASE))
+    # A second sentence can add conditions or more documents.
+    if re.search(r"(?<!\bNo)(?<!\bRs)\.\s*[A-Z]", _BRACKETED_PATTERN.sub("", prose)):
+        return []
+    parts = _split_outside_brackets(prose)
+    last_and = parts[-1].rsplit(", and ", 1)
+    return [*parts[:-1], *last_and]
+
+
+def documents_from_faqs(faqs: str | None) -> tuple[str, ...]:
+    """Documents listed in a general FAQ answer; empty when the answer is not clearly a list."""
+
+    for question, answer in _FAQ_PATTERN.findall(faqs or ""):
+        question = question.strip()
+        if not _DOCUMENT_QUESTION_PATTERN.search(question) or _SPECIFIC_QUESTION_PATTERN.search(
+            question
+        ) or _CHOICE_ANSWER_PATTERN.search(answer):
+            continue
+        documents: dict[str, str] = {}
+        for raw_item in _document_items(answer):
+            item = _clean_item(raw_item)
+            if not item or _FILLER_ITEM_PATTERN.match(item):
+                continue
+            bare = _BRACKETED_PATTERN.sub("", item)
+            if (
+                len(item) > MAX_DOCUMENT_CHARS
+                or _NOT_AN_ITEM_PATTERN.search(bare.strip())
+                or item.count("(") != item.count(")")
+                or (_PERSON_OR_FEE_PATTERN.search(bare) and not _DOCUMENT_NOUN_PATTERN.search(bare))
+            ):
+                documents = {}
+                break
+            documents.setdefault(item.casefold(), item[0].upper() + item[1:])
+        nouns = sum(bool(_DOCUMENT_NOUN_PATTERN.search(item)) for item in documents)
+        if documents and nouns * 3 >= len(documents) * 2:
+            return tuple(documents.values())[:MAX_DOCUMENTS]
+    return ()
+
+
 _SECTIONS = (
     ("overview", "Description", "description"),
     ("eligibility", "Eligibility", "eligibility_criteria"),
@@ -677,7 +827,7 @@ def build_chunks(
             "categories": json.dumps(record.categories, ensure_ascii=False),
             "tags": json.dumps(record.tags, ensure_ascii=False),
             "required_documents": json.dumps(
-                record.required_documents,
+                record.required_documents or documents_from_faqs(record.faqs),
                 ensure_ascii=False,
             ),
             "index_schema_version": INDEX_SCHEMA_VERSION,

@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import os
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Sequence
 
@@ -11,7 +13,7 @@ import anyio
 import httpx
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from dotenv import load_dotenv
 
 # Rate Limiting (SlowAPI)
@@ -34,9 +36,16 @@ from conversation_state import (
     IdempotencyConflictError,
     SqliteCheckpointSaver,
     SqliteDatabase,
+    run_periodically,
 )
+from application_assistance import set_item_completed
 from provider_io import (
+    ANSWER_ATTEMPT_SECONDS,
+    ANSWER_FIRST_ATTEMPT_SECONDS,
+    ROUTER_ATTEMPT_SECONDS,
     ProviderIOSettings,
+    chain_models,
+    http_model,
     ProviderInputError,
     SpeechProviderError,
     SpeechTranscriptionClient,
@@ -75,13 +84,12 @@ from scheme_ingestion import (
 from session_security import (
     SessionAuthenticationError,
     SessionIdentity,
+    SecurityHeadersMiddleware,
     SessionSigner,
     configured_cors_origins,
+    resume_cookie_samesite,
+    resume_origin_allowed,
 )
-
-# Firebase integration
-import firebase_admin
-from firebase_admin import credentials, firestore
 
 # 1. Setup Environment and API
 load_dotenv()
@@ -98,13 +106,24 @@ state_database = SqliteDatabase.from_path(conversation_database_path)
 session_signer = SessionSigner.from_environment(
     development_key_factory=state_database.session_signing_key,
 )
+RESUME_COOKIE_SAMESITE = resume_cookie_samesite()
+PURGE_INTERVAL_SECONDS = 15 * 60
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     async with httpx.AsyncClient(follow_redirects=False) as provider_http_client:
         application.state.provider_http_client = provider_http_client
-        yield
+        purge_task = asyncio.create_task(
+            run_periodically(purge_expired_conversations, PURGE_INTERVAL_SECONDS)
+        )
+        try:
+            yield
+        finally:
+            purge_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await purge_task
+            state_database.close()
 
 
 app = FastAPI(
@@ -129,10 +148,14 @@ def rate_limit_key(request: Request) -> str:
 # must allow a normal conversation while still stopping automated abuse.
 CHAT_RATE_LIMIT = os.getenv("CHAT_RATE_LIMIT", "30/minute")
 TRANSCRIBE_RATE_LIMIT = os.getenv("TRANSCRIBE_RATE_LIMIT", "10/minute")
+SESSION_CREATE_RATE_LIMIT = os.getenv("SESSION_CREATE_RATE_LIMIT", "60/minute")
 RATE_LIMIT_RETRY_SECONDS = 60
 
 # 2. Setup Rate Limiter
-limiter = Limiter(key_func=rate_limit_key)
+limiter = Limiter(
+    key_func=rate_limit_key,
+    storage_uri=os.getenv("RATE_LIMIT_STORAGE_URI", "memory://"),
+)
 app.state.limiter = limiter
 
 # Custom Rate Limit Error Message
@@ -167,73 +190,12 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Retry-After"],
 )
+# Added last so it is outermost and also covers CORS preflights and rejections.
+app.add_middleware(SecurityHeadersMiddleware, production=production_mode)
 
 logger.info("Booting Prakalp Setu with streaming and rate limiting")
 
-# 3. Initialize Firebase
-db = None
-firebase_credentials_path = Path(
-    os.getenv(
-        "FIREBASE_CREDENTIALS_PATH",
-        "prakalp-setu-firebase-adminsdk-fbsvc-ce8a4eaf5b.json",
-    )
-)
-if not firebase_credentials_path.is_absolute():
-    firebase_credentials_path = project_root / firebase_credentials_path
-try:
-    cred = credentials.Certificate(str(firebase_credentials_path))
-    firebase_admin.initialize_app(cred)
-    db = firestore.client()
-    logger.info("Firebase connection initialized")
-except Exception:
-    logger.warning("Firebase connection is unavailable")
-
-# Function to save chats to Firebase
-def save_chat_to_firebase(
-    identity: SessionIdentity,
-    user_message: str,
-    ai_message: str,
-    expires_at: float,
-) -> bool:
-    if db is None:
-        return False
-    try:
-        chat_ref = db.collection("chats").document(identity.conversation_id)
-        chat_ref.set({
-            "owner_id": identity.owner_id,
-            # Firestore TTL policies read this field to enforce the same retention.
-            "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc),
-            "messages": firestore.ArrayUnion([
-                {"role": "user", "content": user_message},
-                {"role": "bot", "content": ai_message}
-            ])
-        }, merge=True, timeout=provider_io_settings.firestore_timeout_seconds)
-        return True
-    except Exception:
-        logger.warning("Chat persistence failed")
-        return False
-
-
-def delete_chat_from_firebase(conversation_id: str) -> bool:
-    """Remove the cloud copy. Returns False when it may still exist."""
-
-    if db is None:
-        logger.warning("Firestore is unavailable, so a mirrored chat was not deleted")
-        return False
-    try:
-        db.collection("chats").document(conversation_id).delete(
-            timeout=provider_io_settings.firestore_timeout_seconds,
-        )
-        return True
-    except Exception:
-        logger.warning("Firestore chat deletion failed")
-        return False
-
-
 async def purge_expired_conversations() -> None:
-    expired_mirrors = await conversation_store.aexpired_persistent_ids()
-    for conversation_id in expired_mirrors:
-        await anyio.to_thread.run_sync(delete_chat_from_firebase, conversation_id)
     await conversation_store.apurge_expired()
 
 
@@ -333,7 +295,7 @@ scheme_search_service = SchemeSearchService(
 )
 
 
-def groq_client(model: str, *, max_tokens: int) -> ChatGroq:
+def groq_client(model: str, *, max_tokens: int, max_retries: int = 1) -> ChatGroq:
     # Reasoning models spend tokens on hidden thinking, which counts against rate limits.
     options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
     return ChatGroq(
@@ -341,18 +303,84 @@ def groq_client(model: str, *, max_tokens: int) -> ChatGroq:
         temperature=0,
         max_tokens=max_tokens,
         timeout=provider_io_settings.model_timeout_seconds,
-        max_retries=1,
+        max_retries=max_retries,
         **options,
     )
 
 
-llm = groq_client(provider_io_settings.groq_model, max_tokens=900)
+def fallback_for(primary: str) -> str | None:
+    fallback = provider_io_settings.groq_fallback_model
+    return fallback if fallback and fallback != primary else None
 
 
-router_llm = groq_client(
-    provider_io_settings.groq_router_model,
-    max_tokens=400,
-).bind(response_format={"type": "json_object"})
+def router_client(model: str, *, max_retries: int = 1):
+    return groq_client(model, max_tokens=ROUTER_MAX_TOKENS, max_retries=max_retries).bind(
+        response_format={"type": "json_object"}
+    )
+
+
+ANSWER_MAX_TOKENS = 900
+ROUTER_MAX_TOKENS = 400
+active_providers = provider_io_settings.active_providers()
+groq_only = active_providers == ("groq",)
+
+
+# Shared by both chains, so one hang does not cost time twice in a turn.
+provider_rests: dict = {}
+
+
+def model_chain(*, router: bool):
+    """The configured providers in order, as one model."""
+
+    entries = []
+    model_ids = {}
+    for provider in active_providers:
+        model, router_model = provider_io_settings.models_for(provider)
+        name = router_model if router else model
+        model_ids[provider] = name
+        if provider != "groq":
+            entries.append((provider, http_model(
+                provider_io_settings, provider, name,
+                max_tokens=ROUTER_MAX_TOKENS if router else ANSWER_MAX_TOKENS,
+                json_mode=router,
+            )))
+            continue
+        fallback = fallback_for(name)
+        # A model with something after it does not retry, so the switch is immediate.
+        retries = 0 if fallback or not groq_only else 1
+        build = router_client if router else partial(groq_client, max_tokens=ANSWER_MAX_TOKENS)
+        entries.append(("groq", build(name, max_retries=retries)))
+        # With Groq alone the orchestrator calls the backup, as it always has.
+        if fallback and not groq_only:
+            entries.append(("groq-fallback", build(fallback, max_retries=0)))
+            model_ids["groq-fallback"] = fallback
+    model_timeout = provider_io_settings.model_timeout_seconds
+    return chain_models(
+        entries,
+        attempt_timeout=(
+            ROUTER_ATTEMPT_SECONDS if router else min(ANSWER_FIRST_ATTEMPT_SECONDS, model_timeout)
+        ),
+        # The router's last attempt has whatever the orchestrator's own limit leaves.
+        last_timeout=None if router else min(ANSWER_ATTEMPT_SECONDS, model_timeout),
+        rests=provider_rests,
+        model_ids=model_ids,
+    )
+
+
+writer_model_name, router_model_name = provider_io_settings.models_for(active_providers[0])
+writer_fallback = router_fallback = None
+if "groq" in active_providers:
+    writer_fallback = fallback_for(provider_io_settings.groq_model)
+    router_fallback = fallback_for(provider_io_settings.groq_router_model)
+
+llm = model_chain(router=False)
+router_llm = model_chain(router=True)
+
+fallback_options: dict[str, object] = {}
+if groq_only and writer_fallback:
+    fallback_options["fallback_model"] = groq_client(writer_fallback, max_tokens=ANSWER_MAX_TOKENS)
+if groq_only and router_fallback:
+    fallback_options["router_fallback_model"] = router_client(router_fallback)
 
 
 orchestrator = BoundedOrchestrator(
@@ -360,7 +388,16 @@ orchestrator = BoundedOrchestrator(
     scheme_search_service,
     checkpointer=checkpoint_saver,
     router_model=router_llm,
+    **fallback_options,
 )
+
+class ChecklistItemRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: str = Field(min_length=1, max_length=64)
+    completed: bool
+    locale: SupportedLocale
+
 
 class AnonymousSessionResponse(BaseModel):
     conversation_id: str
@@ -395,9 +432,10 @@ async def health() -> dict[str, object]:
         "hybrid_search": vector_search_enabled,
         "reranker": reranker_model if reranker is not None else None,
         "documents": len(search_chunks),
-        "answer_model": provider_io_settings.groq_model,
-        "router_model": provider_io_settings.groq_router_model,
-        "cloud_mirror": db is not None,
+        "answer_model": writer_model_name,
+        "router_model": router_model_name,
+        "fallback_model": writer_fallback or router_fallback,
+        "providers": provider_io_settings.describe_providers(),
     }
 
 
@@ -416,13 +454,12 @@ async def authorize_conversation(
 
 
 @app.post("/sessions/anonymous", response_model=AnonymousSessionResponse, status_code=201)
-@limiter.limit("10/minute")
+@limiter.limit(SESSION_CREATE_RATE_LIMIT, key_func=get_remote_address)
 async def create_anonymous_session(
     body: AnonymousSessionRequest,
     request: Request,
     response: Response,
 ) -> AnonymousSessionResponse:
-    await purge_expired_conversations()
     issued_session = session_signer.issue()
     now = datetime.now(timezone.utc).timestamp()
     if body.storage_consent == StorageConsent.PERSISTENT:
@@ -454,8 +491,12 @@ async def create_anonymous_session(
         key="prakalp_resume",
         value=resume_session.token,
         httponly=True,
-        secure=request.url.scheme == "https" or production_mode,
-        samesite="lax",
+        secure=(
+            request.url.scheme == "https"
+            or production_mode
+            or RESUME_COOKIE_SAMESITE == "none"
+        ),
+        samesite=RESUME_COOKIE_SAMESITE,
         path=f"/sessions/{issued_session.identity.conversation_id}/resume",
         max_age=int(data_expires_at - now) if body.storage_consent == StorageConsent.PERSISTENT else None,
     )
@@ -471,13 +512,19 @@ async def create_anonymous_session(
     )
 
 
+def resume_rate_limit_key(request: Request) -> str:
+    return f"resume:{request.path_params['conversation_id']}"
+
+
 @app.post("/sessions/{conversation_id}/resume", response_model=AnonymousSessionResponse)
-@limiter.limit("30/minute")
+@limiter.limit("30/minute", key_func=resume_rate_limit_key)
+# Checked first (innermost), so invented ids cannot grow the per-conversation keys.
+@limiter.limit("300/minute", key_func=get_remote_address)
 async def resume_anonymous_session(
     conversation_id: str, request: Request, response: Response,
 ) -> AnonymousSessionResponse:
     origin = request.headers.get("Origin")
-    if origin and origin not in configured_cors_origins():
+    if not resume_origin_allowed(origin, configured_cors_origins(), RESUME_COOKIE_SAMESITE):
         raise HTTPException(status_code=403, detail="This origin cannot resume sessions.")
     try:
         identity = session_signer.verify_resume(request.cookies.get("prakalp_resume", ""))
@@ -677,31 +724,7 @@ async def chat_endpoint(
                     **structured_result,
                 },
             )
-            # The reply is already visible, so a slow mirror cannot delay it.
-            mirrored = False
-            if privacy.storage_mode == StorageConsent.PERSISTENT.value:
-                with anyio.CancelScope(shield=True):
-                    mirrored = await anyio.to_thread.run_sync(
-                        save_chat_to_firebase,
-                        identity,
-                        safe_message,
-                        full_ai_response,
-                        privacy.expires_at,
-                    )
-            yield encode_sse(
-                "done",
-                {
-                    "run_id": run_id,
-                    "persistence": "saved",
-                    "firestore_mirror": (
-                        "saved"
-                        if mirrored
-                        else "unavailable"
-                        if privacy.storage_mode == StorageConsent.PERSISTENT.value
-                        else "not_requested"
-                    ),
-                },
-            )
+            yield encode_sse("done", {"run_id": run_id, "persistence": "saved"})
         except TimeoutError:
             logger.warning("Chat run exceeded its configured deadline")
             yield encode_sse(
@@ -751,6 +774,56 @@ async def chat_endpoint(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/conversations/{conversation_id}/checklist")
+@limiter.limit(CHAT_RATE_LIMIT)
+async def update_checklist_item(
+    conversation_id: str,
+    body: ChecklistItemRequest,
+    request: Request,
+    identity: SessionDependency,
+):
+    del request
+    await authorize_conversation(identity, conversation_id)
+    run_id = uuid.uuid4().hex
+    try:
+        await conversation_store.aacquire_run(conversation_id, run_id)
+    except ConversationAuthorizationError as exc:
+        raise HTTPException(
+            status_code=403,
+            detail="This session cannot access the requested conversation.",
+        ) from exc
+    except ConversationBusyError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="This conversation already has an active request.",
+        ) from exc
+    try:
+        config = {"configurable": {"thread_id": conversation_id}}
+        snapshot = await orchestrator.graph.aget_state(config)
+        assistance = snapshot.values.get("application_assistance")
+        checklist = assistance.get("checklist") if isinstance(assistance, dict) else None
+        if not isinstance(checklist, dict):
+            raise HTTPException(status_code=404, detail="This conversation has no checklist.")
+        try:
+            result = set_item_completed(
+                checklist, body.item_id, body.completed, locale=body.locale,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422, detail="This checklist item cannot be changed.",
+            ) from exc
+        payload = result.to_dict()
+        # "compose" leads to END, so the update leaves no graph step pending.
+        await orchestrator.graph.aupdate_state(
+            config, {"application_assistance": payload}, as_node="compose",
+        )
+        await conversation_store.aupdate_application(conversation_id, payload)
+    finally:
+        with anyio.CancelScope(shield=True):
+            await conversation_store.arelease_run(conversation_id, run_id)
+    return JSONResponse(content={"application": payload}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/conversations/{conversation_id}/export")
@@ -811,15 +884,6 @@ async def delete_conversation(
 ) -> Response:
     del request
     await authorize_conversation(identity, conversation_id)
-    privacy = await conversation_store.aget_privacy(conversation_id, identity.owner_id)
-    if privacy.storage_mode == StorageConsent.PERSISTENT.value and db is not None:
-        # The cloud copy goes first, so a failure can be retried with the session intact.
-        deleted = await anyio.to_thread.run_sync(delete_chat_from_firebase, conversation_id)
-        if not deleted:
-            raise HTTPException(
-                status_code=503,
-                detail="The saved copy could not be deleted. Please try again.",
-            )
     await conversation_store.adelete_conversation(
         conversation_id,
         identity.owner_id,

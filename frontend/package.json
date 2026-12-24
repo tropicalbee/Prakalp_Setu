@@ -9,6 +9,7 @@
     "lint": "eslint .",
     "test": "node --test src/*.test.js",
     "test:browser": "node ../tests/browser_memory.mjs",
+    "test:browser-ui": "node ../tests/browser_ui.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

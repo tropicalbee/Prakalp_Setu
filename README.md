@@ -25,17 +25,19 @@ flowchart LR
 2. Hybrid search runs BM25 and vector search, merges the two rankings with Reciprocal Rank Fusion, and adds a match on scheme names that tolerates misspelled and romanised spellings.
 3. Eligibility runs in plain Python, scheme by scheme, on each scheme's full eligibility section. Anything it cannot read safely stays unknown.
 4. The model writes up to three short sentences from that evidence.
-5. A grounding check compares every amount in the draft with the evidence. If one is not there, or the model is unavailable, the citizen gets the sources in place of a summary.
+5. A grounding check compares every figure, its unit and every web address in the draft with the evidence. If one is not there, or the model is unavailable, the citizen gets sentences quoted from the scheme record in place of a summary.
+
+Scheme records come from myScheme and have not been verified. Source cards link to the scheme's myScheme page and to a government address when the record's text has one, and both links are labelled as not verified.
 
 Replies are sent once they pass that check, so the client shows progress stages while it waits instead of a token stream.
 
 ## Stack
 
-The frontend uses React, Vite, and Tailwind CSS. The backend uses Python, FastAPI, and LangGraph, with state in SQLite. Search uses ChromaDB with `all-MiniLM-L6-v2` embeddings and an in-process BM25 index. Groq provides the language model, Sarvam AI provides speech to text, and Firestore holds the cloud copy of chats a user chose to save.
+The frontend uses React, Vite, and Tailwind CSS. The backend uses Python, FastAPI, and LangGraph, with state in SQLite. Search uses ChromaDB with `all-MiniLM-L6-v2` embeddings and an in-process BM25 index. NVIDIA, Gemini or Groq provides the language model, and Sarvam AI provides speech to text. Chats are stored only in the app's own SQLite database.
 
 ## Setup
 
-You need Python 3.13, Node.js 22, a Groq API key, and a Sarvam AI key for voice. Firebase is optional.
+You need Python 3.13, Node.js 22, an API key for NVIDIA, Gemini or Groq, and a Sarvam AI key for voice. One model key is enough. The providers you have keys for are tried in that order.
 
 ```bash
 git clone https://github.com/tropicalbee/Prakalp_Setu.git
@@ -71,8 +73,25 @@ Open http://localhost:5173. Check http://localhost:8000/health to see which inde
 ```bash
 python -m unittest discover -s tests      # backend, includes real-dataset quality gates
 cd frontend && npm run lint && npm test && npm run build
-npm run test:browser                      # Playwright, needs ports 8000 and 5173 free
+npm run test:browser-ui                   # Playwright with a mocked API, needs port 5174 free
+npm run test:browser                      # Playwright with the real backend, needs ports 8000, 5173 and 8787 free
 ```
+
+Both browser tests run offline. The second one starts the backend with a local stand-in for the model, `tests/fake_groq.py`, so it needs the search index but no API key.
+
+## Run in production
+
+Set these before you expose the app. `.env.example` describes every setting.
+
+| Setting | Value |
+| --- | --- |
+| `APP_ENV` | `production`. The app then refuses to start without a signing key, turns off `/docs`, and sends HTTPS-only headers and cookies. |
+| `SESSION_SIGNING_KEY` | At least 32 random bytes. Changing it signs everyone out. |
+| `CORS_ALLOWED_ORIGINS` | The exact address of the frontend. |
+| `RESUME_COOKIE_SAMESITE` | Leave it as `lax` when the frontend and API share a site. Use `none` only when they do not. |
+| `RATE_LIMIT_STORAGE_URI` | A shared store such as Redis if you run more than one server process. Limits are counted per process otherwise. |
+
+Chats are stored in one SQLite file, so run the app on one machine with a persistent disk. Build the frontend with `VITE_API_BASE_URL` set to the API's address.
 
 ## Evaluate
 

@@ -1,10 +1,14 @@
+import asyncio
 import unittest
 
 from session_security import (
     DEFAULT_CORS_ORIGINS,
+    SecurityHeadersMiddleware,
     SessionAuthenticationError,
     SessionSigner,
     configured_cors_origins,
+    resume_cookie_samesite,
+    resume_origin_allowed,
 )
 
 
@@ -136,6 +140,54 @@ class SessionSignerTests(unittest.TestCase):
         self.assertTrue(first.persistent_key)
         issued = first.issue()
         self.assertEqual(second.verify(issued.token), issued.identity)
+
+
+class ResumeCookieTests(unittest.TestCase):
+    def test_samesite_setting_is_validated(self) -> None:
+        self.assertEqual(resume_cookie_samesite({}), "lax")
+        self.assertEqual(resume_cookie_samesite({"RESUME_COOKIE_SAMESITE": "None"}), "none")
+        with self.assertRaises(RuntimeError):
+            resume_cookie_samesite({"RESUME_COOKIE_SAMESITE": "off"})
+
+    def test_cross_site_cookie_requires_an_allowed_origin(self) -> None:
+        allowed = ("https://app.example.test",)
+        self.assertTrue(resume_origin_allowed(None, allowed, "lax"))
+        self.assertFalse(resume_origin_allowed(None, allowed, "none"))
+        self.assertTrue(resume_origin_allowed(allowed[0], allowed, "none"))
+        self.assertFalse(resume_origin_allowed("https://other.example", allowed, "lax"))
+
+
+class SecurityHeadersTests(unittest.TestCase):
+    def _send(self, path: str, *, production: bool) -> list[dict]:
+        sent: list[dict] = []
+
+        async def app(scope, receive, send) -> None:
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"a", b"b")]})
+            await send({"type": "http.response.body", "body": b"one", "more_body": True})
+            # The first chunk must already be out, or streaming is being buffered.
+            self.assertEqual(len(sent), 2)
+            await send({"type": "http.response.body", "body": b""})
+
+        async def send(message) -> None:
+            sent.append(message)
+
+        middleware = SecurityHeadersMiddleware(app, production=production)
+        asyncio.run(middleware({"type": "http", "path": path}, None, send))
+        return sent
+
+    def test_headers_are_added_without_buffering(self) -> None:
+        headers = dict(self._send("/chat", production=True)[0]["headers"])
+        self.assertEqual(headers[b"a"], b"b")
+        self.assertEqual(headers[b"x-content-type-options"], b"nosniff")
+        self.assertEqual(headers[b"x-frame-options"], b"DENY")
+        self.assertEqual(headers[b"referrer-policy"], b"no-referrer")
+        self.assertIn(b"frame-ancestors 'none'", headers[b"content-security-policy"])
+        self.assertIn(b"strict-transport-security", headers)
+
+    def test_docs_have_no_csp_and_development_has_no_hsts(self) -> None:
+        headers = dict(self._send("/docs", production=False)[0]["headers"])
+        self.assertNotIn(b"content-security-policy", headers)
+        self.assertNotIn(b"strict-transport-security", headers)
 
 
 class CorsConfigurationTests(unittest.TestCase):

@@ -1,0 +1,237 @@
+{
+  "method": "hybrid",
+  "recorded_at": "2026-12-23T23:58:40+00:00",
+  "case_count": 25,
+  "groups": {
+    "named": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 1.0
+    },
+    "paraphrase": {
+      "recall_at_limit": 0.167,
+      "mean_reciprocal_rank": 0.25,
+      "rejection_accuracy": 1.0
+    },
+    "state_filtered": {
+      "recall_at_limit": 0.75,
+      "mean_reciprocal_rank": 0.75,
+      "rejection_accuracy": 1.0
+    },
+    "out_of_scope": {
+      "recall_at_limit": 1.0,
+      "mean_reciprocal_rank": 1.0,
+      "rejection_accuracy": 0.6
+    },
+    "all": {
+      "recall_at_limit": 0.727,
+      "mean_reciprocal_rank": 0.8,
+      "rejection_accuracy": 0.6
+    }
+  },
+  "paraphrase_sets": {
+    "dev": {
+      "cases": 14,
+      "found": 6,
+      "first": 4,
+      "mrr": 0.345,
+      "misses": [
+        {
+          "query": "income support of six thousand rupees a year for land holding farmers",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "pension after sixty for people in the unorganised sector",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "loan to start a small business without collateral",
+          "rejected": false,
+          "got": [
+            "Micro Finance Scheme (GNDTDC)",
+            "Term Loan Scheme (GNDTDC)",
+            "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+          ]
+        },
+        {
+          "query": "free cooking gas connection for poor women",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "accident insurance cover for a very small yearly premium",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "crop insurance when drought or flood destroys the harvest",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "money for the family when the main earner dies",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "bicycle for girls going to school",
+          "rejected": true,
+          "got": []
+        }
+      ]
+    },
+    "indian_languages": {
+      "cases": 10,
+      "found": 0,
+      "first": 0,
+      "mrr": 0.0,
+      "misses": [
+        {
+          "query": "गरीब परिवारों के लिए अस्पताल में मुफ्त इलाज",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "গর্ভবতী মহিলাদের প্রথম সন্তানের জন্য আর্থিক সহায়তা",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ஏழை பெண்களுக்கு இலவச சமையல் எரிவாயு இணைப்பு",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "వరద లేదా కరువు వల్ల పంట నష్టపోతే బీమా",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "अतिशय कमी वार्षिक हप्त्यात अपघात विमा",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "જમીન ધરાવતા ખેડૂતોને વર્ષે છ હજાર રૂપિયાની આવક સહાય",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "തെരുവ് കച്ചവടക്കാർക്ക് പ്രവർത്തന മൂലധന വായ്പ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ਅਸੰਗਠਿਤ ਖੇਤਰ ਦੇ ਲੋਕਾਂ ਲਈ ਸੱਠ ਸਾਲ ਤੋਂ ਬਾਅਦ ਪੈਨਸ਼ਨ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "ବିନା ବନ୍ଧକରେ ଛୋଟ ବ୍ୟବସାୟ ଆରମ୍ଭ କରିବା ପାଇଁ ଋଣ",
+          "rejected": true,
+          "got": []
+        },
+        {
+          "query": "পৰিয়ালৰ মূল উপাৰ্জনকাৰীৰ মৃত্যু হ'লে ধন সাহায্য",
+          "rejected": true,
+          "got": []
+        }
+      ]
+    },
+    "misspelled_names": {
+      "cases": 14,
+      "found": 14,
+      "first": 12,
+      "mrr": 0.929,
+      "misses": []
+    }
+  },
+  "hit_at_1": 0.8,
+  "latency_ms": {
+    "median": 103.0,
+    "p95": 176.0,
+    "max": 199.2
+  },
+  "misses": [
+    {
+      "query": "income support of six thousand rupees a year for land holding farmers",
+      "rejected": true,
+      "got": []
+    },
+    {
+      "query": "pension after sixty for people in the unorganised sector",
+      "rejected": true,
+      "got": []
+    },
+    {
+      "query": "loan to start a small business without collateral",
+      "rejected": false,
+      "got": [
+        "Micro Finance Scheme (GNDTDC)",
+        "Term Loan Scheme (GNDTDC)",
+        "Scheme for Assistance to Micro, Small and Medium Enterprises (MSME): Assistance for Reimbursement of CGTMSE Fees"
+      ]
+    },
+    {
+      "query": "money for girls to stay in school",
+      "rejected": true,
+      "got": []
+    }
+  ],
+  "false_accepts": [
+    {
+      "query": "what is the capital of France",
+      "got": [
+        "Raman-Charpak Fellowship",
+        "Indo-French Visiting/Mobility Programme for Women in Science"
+      ]
+    },
+    {
+      "query": "who won the cricket world cup",
+      "got": [
+        "Scheme For Arjuna Awards For Outstanding Performance In Sports And Games",
+        "Jharkhand Sports Excellence Cash Award Scheme to Players"
+      ]
+    }
+  ],
+  "build_seconds": 21.2,
+  "label": "search-c-key-term-rule",
+  "unseen": {
+    "all": {
+      "cases": 60,
+      "found": 5,
+      "first": 5,
+      "mrr": 0.083
+    },
+    "english": {
+      "cases": 40,
+      "found": 5,
+      "first": 5,
+      "mrr": 0.125
+    },
+    "indian": {
+      "cases": 20,
+      "found": 0,
+      "first": 0,
+      "mrr": 0.0
+    },
+    "state_filtered": {
+      "cases": 22,
+      "found": 2,
+      "first": 2,
+      "mrr": 0.091
+    },
+    "no_state_filter": {
+      "cases": 38,
+      "found": 3,
+      "first": 3,
+      "mrr": 0.079
+    },
+    "off_topic": {
+      "cases": 15,
+      "rejected": 15
+    }
+  }
+}

@@ -9,10 +9,15 @@ from evaluate_retrieval_quality import (
     NAMED_SCHEME_CASES,
     OUT_OF_SCOPE_CASES,
     PARAPHRASE_DEV_CASES,
+    RESULTS_DIRECTORY,
+    UNSEEN_PATH,
     build_service,
     evaluation_cases,
     load_dataset,
     measure_paraphrases,
+    measure_unseen,
+    result_path,
+    selected_methods,
 )
 from retrieval import LexicalIndex, evaluate_retrieval
 from scheme_ingestion import build_chunks
@@ -75,6 +80,62 @@ class RealDatasetRetrievalTests(unittest.TestCase):
         scores = measure_paraphrases(self.service, self.records, MISSPELLED_NAME_CASES)
         self.assertEqual(scores["found"], 14)
         self.assertGreaterEqual(scores["first"], 12)
+
+    def test_unseen_question_set_is_well_formed(self) -> None:
+        # Failure messages carry counts only, so the set stays blind.
+        data = json.loads(UNSEEN_PATH.read_text(encoding="utf-8"))
+        self.assertIsInstance(data["seed"], int)
+        questions, off_topic = data["questions"], data["off_topic"]
+        self.assertEqual(len(questions), 60)
+        self.assertEqual(len(off_topic), 15)
+        indian = ["as", "bn", "gu", "hi", "ml", "mr", "or", "pa", "ta", "te"]
+        languages = [item["language"] for item in questions]
+        self.assertEqual(languages.count("en"), 40)
+        self.assertEqual(sorted(code for code in languages if code != "en"), sorted(indian * 2))
+        self.assertEqual(sum(item["language"] == "en" for item in off_topic), 8)
+        ids = [item["id"] for item in questions + off_topic]
+        self.assertEqual(len(set(ids)), len(ids))
+        names = {record.name for record in self.records}
+        states = {state for record in self.records for state in record.states}
+        malformed = sum(
+            not item["query"].strip()
+            or not item["topic"]
+            or not (item["state"] is None or item["state"] in states)
+            or not item["expected_scheme_names"]
+            or not names.issuperset(item["expected_scheme_names"])
+            for item in questions
+        )
+        self.assertEqual(malformed, 0)
+
+    def test_unseen_scores_are_totals_only(self) -> None:
+        question_set = {
+            "questions": [
+                {
+                    "id": "x1",
+                    "language": "en",
+                    "query": "Atal Pension Yojana",
+                    "state": None,
+                    "expected_scheme_names": ["Atal Pension Yojana"],
+                }
+            ],
+            "off_topic": [{"id": "x2", "language": "en", "query": "xylophonic quasars"}],
+        }
+        scores = measure_unseen(self.service, self.records, question_set)
+        self.assertEqual(scores["english"], {"cases": 1, "found": 1, "first": 1, "mrr": 1.0})
+        self.assertEqual(scores["indian"]["cases"], 0)
+        self.assertEqual(scores["off_topic"], {"cases": 1, "rejected": 1})
+        self.assertNotIn("Pension", json.dumps(scores))
+
+    def test_recording_never_reuses_an_existing_file(self) -> None:
+        self.assertTrue((RESULTS_DIRECTORY / "retrieval-bm25.json").exists())
+        self.assertFalse(result_path("bm25").exists())
+
+    def test_method_selection(self) -> None:
+        self.assertEqual(selected_methods(None, has_index=False), ["bm25", "bm25+names"])
+        self.assertEqual(selected_methods("hybrid,bm25+names", has_index=True), ["hybrid", "bm25+names"])
+        for requested in ("hybrid", "bm52"):
+            with self.assertRaises(ValueError):
+                selected_methods(requested, has_index=False)
 
     def test_every_eligibility_section_can_be_assessed(self) -> None:
         facts = extract_profile_facts(["I am 25"], run_id="dataset-scan")

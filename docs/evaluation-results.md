@@ -129,6 +129,26 @@ Word bigrams were rejected earlier because they lowered dev first place from 10/
 
 Search alone also accepts two of the five off-topic queries, "what is the capital of France" and "who won the cricket world cup". In the full app the router refuses these first, as the end-to-end results show.
 
+### New wording and Indian languages, 2026-12-24
+
+These runs add a blind set: 40 English and 20 Indian-language questions, plus 15 off-topic ones, in `tests/unseen_questions.json`. The script reports totals only, so nobody tunes against the questions. All runs are hybrid search without the router model.
+
+| Run | Change | Hit@1 | Practice Indian found | Blind found | Blind first | Blind English | Blind Indian | Blind off-topic rejected | Median | p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a | Before this work | 0.900 | 0/10 | 12/60 | 11/60 | 12/40 | 0/20 | 13/15 | 317 ms | 459 ms |
+| b | Faster search, Indian-script names | 0.900 | 0/10 | 12/60 | 11/60 | 12/40 | 0/20 | 13/15 | 104 ms | 178 ms |
+| c | Run b with the off-topic key word rule | 0.800 | 0/10 | 5/60 | 5/60 | 5/40 | 0/20 | 15/15 | 103 ms | 176 ms |
+| d | Run b plus full-name matching and a vocabulary for 10 languages | 0.900 | 2/10 | 12/60 | 11/60 | 12/40 | 0/20 | 13/15 | 103 ms | 187 ms |
+| e | Run d, ignoring words it cannot translate | 0.900 | 5/10 | 18/60 | 15/60 | 12/40 | 6/20 | 12/15 | 105 ms | 183 ms |
+
+Run e is the shipped setup. Run c rejected every off-topic question but lost more than half the right answers, so the rule stays off.
+
+Run d changed little because an untranslated word can never appear in an English record, yet it counted against the match. Run e leaves such words out once two other words are understood. That lets one more off-topic question through.
+
+English questions in new words did not improve: 12 of 40 are found. The blind set has now been scored five times, though nobody read the questions while tuning.
+
+Raw results: [run a](evaluation/search-2026-12-24-a-before.txt), [run b](evaluation/retrieval-search-b.json), [run c](evaluation/retrieval-search-c-key-term-rule.json), [run d](evaluation/retrieval-search-d-indic-terms.json), [run e](evaluation/retrieval-search-e-ignore-unknown.json).
+
 ## End-to-end answers
 
 Each run sent 17 messages to the real app and scored the replies, then ran three intake conversations in English, Hindi, and Tamil. All sessions were session-only, so nothing reached Firestore.
@@ -143,6 +163,7 @@ These are all the runs, in order. Runs 1 to 4 used earlier code, and each one fo
 | 3b, stress | 120b | 4 s | 17/17 | 17/17 | 14/14 | 11/11 | 17/17 | 3/3 | 3/3 | 2.1 s |
 | 4, stricter scorer, low quota | 120b | 20 s | 17/17 | 15/17 | 13/14 | 8/9 | 14/15 | 3/3 | 3/3 | 2.3 s |
 | 5, final code | 20b | 12 s | 17/17 | 16/17 | 14/14 | 10/10 | 16/16 | 3/3 | 3/3 | 2.2 s |
+| 6, 2026-12-24, limit reached | 120b | 20 s | 17/17 | 11/17 | 8/14 | 1/7 | 11/11 | 3/3 | 3/3 | 0.9 s |
 
 Model names are short for `openai/gpt-oss-120b` and `openai/gpt-oss-20b`. Language was scored per reply that had a written summary, so runs with fallbacks have smaller totals. Runs 2, 3, and 3b used the earlier language scorer, which only looked at the main script.
 
@@ -162,7 +183,26 @@ A further run on `gpt-oss-120b` was stopped before scoring. Retry waits had reac
 
 Run 5 is the [final recorded result](evaluation/end-to-end-run-5-final-gpt-oss-20b.json). Its one missing summary was Assamese, caused by a 429, and the app showed the scheme and its sources as designed. Replies took 17.1 seconds at worst. All three intake conversations reached the same scheme, Prathibha Scholarship Programme, with the level unknown.
 
+Run 6 was the baseline for [working-stack.md](working-stack.md). Groq returned 429 from the third question onward: 18 router calls and 7 writer calls failed. Six questions about PM Kisan, in Hindi, Bengali, Malayalam, Punjabi, Odia and Assamese, got "no reliable scheme found". Six more showed only the source text. The [raw result](evaluation/end-to-end-run-6-rate-limited.json) shows how the app behaves with no model, so it does not replace the clean `gpt-oss-120b` run that is still owed. "Summary written" counts the six "not found" replies, because the scorer only looks for the source-only message.
+
+### Answers with no model, 2026-12-24
+
+Run 7 used `tests/fake_groq.py`, a local stand-in that always reports the daily limit as reached. It made no Groq calls. "Wide" is a new group of 34 questions about 34 other schemes, with three more intake conversations.
+
+| Run | Change | Original: right scheme first | Original: intake finished | Wide: right scheme first | Wide: intake finished | Off-topic refused | Median |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 6 | Real Groq limit, older code | 8/14 | 3/3 | not run | not run | 3/3 | 0.9 s |
+| 7 | Fixes to tasks 0 to 3 | 14/14 | 2/3 | 24/34 | 2/3 | 3/3 | 1.1 s |
+| 7-2 | Full-name matching, vocabulary, intake questions in Indian languages | 14/14 | 3/3 | 34/34 | 2/3 | 3/3 | 1.1 s |
+| 7-3 | A topic reply no longer counts as a scheme name | 14/14 | 3/3 | 34/34 | 3/3 | 3/3 | 1.1 s |
+
+The wide questions use each scheme's name as written in the dataset, and runs 7-2 and 7-3 were fixed against them, so expect lower scores on names people shorten. With no model, the app quotes the scheme record in English instead of writing a summary. The scorer does not check figures in quotes, so run 7-3 has no figure score. Every reply asked at most one question.
+
+Raw results: [run 7](evaluation/end-to-end-run-7-fake-limited.json), [run 7-2](evaluation/end-to-end-run-7-fake-limited-2.json), [run 7-3](evaluation/end-to-end-run-7-fake-limited-3.json).
+
 ## Automated checks on the final code
+
+On 2026-12-24 the backend had 305 tests passing and the frontend 24, with lint and build clean. The browser tests passed 15 of 15 interface checks and 5 of 5 recovery checks. The table below is from October.
 
 | Check | Before the audit | Now |
 | --- | --- | --- |
@@ -203,7 +243,7 @@ These need real accounts or devices:
 - real Sarvam speech to text
 - speech output on real devices
 - a physical phone, since mobile checks used emulation
-- reading level and the one-question rule, which no metric measures yet
+- reading level, beyond the sentence lengths that run 7 records
 
 ## Reproduce
 

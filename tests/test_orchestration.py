@@ -15,7 +15,9 @@ from orchestration import (
     _bounded_evidence_json,
     _bounded_workflow_json,
 )
-from retrieval import RetrievalEvidence, SearchFilters, SearchResponse
+from retrieval import RetrievalEvidence, SchemeSearchService, SearchFilters, SearchResponse
+from scheme_ingestion import build_chunks
+from tests.test_retrieval import record_fixture
 
 
 def evidence_fixture() -> RetrievalEvidence:
@@ -413,8 +415,8 @@ class BoundedOrchestratorTests(unittest.TestCase):
                 self.assertEqual(result["missing_fact"], "age_years")
                 self.assertEqual(search.calls, [])
 
-    def test_out_of_scope_request_uses_deterministic_fallback(self) -> None:
-        model = FakeModel()
+    def test_out_of_scope_request_falls_back_when_the_reply_states_a_fact(self) -> None:
+        model = FakeModel("The winners get Rs. 100.")
         search = FakeSearchService(accepted_response())
         orchestrator = BoundedOrchestrator(model, search)  # type: ignore[arg-type]
 
@@ -429,12 +431,12 @@ class BoundedOrchestratorTests(unittest.TestCase):
         )
 
         self.assertEqual(search.calls, [])
-        self.assertEqual(model.calls, [])
+        self.assertEqual(len(model.calls), 1)
         self.assertEqual(result["intent"], "out_of_scope")
-        self.assertEqual(result["response_text"].count("?"), 1)
+        self.assertNotIn("100", result["response_text"])
         self.assertEqual(result["trace"][-1]["outcome"], "out_of_scope")
 
-    def test_greeting_gets_a_localized_greeting_without_search_or_model(self) -> None:
+    def test_greeting_gets_a_localized_greeting_without_search(self) -> None:
         model = FakeModel()
         search = FakeSearchService(accepted_response())
         orchestrator = BoundedOrchestrator(model, search)  # type: ignore[arg-type]
@@ -450,7 +452,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         )
 
         self.assertEqual(search.calls, [])
-        self.assertEqual(model.calls, [])
+        self.assertEqual(len(model.calls), 1)
         self.assertEqual(result["intent"], "greeting")
         self.assertTrue(result["response_text"].startswith("নমস্কার!"))
         self.assertEqual(result["response_text"].count("?"), 1)
@@ -662,7 +664,8 @@ class BoundedOrchestratorTests(unittest.TestCase):
 
         self.assertEqual(result["intent"], "out_of_scope")
         self.assertEqual(len(search.calls), 1)
-        self.assertEqual(model.calls, [])
+        self.assertEqual(len(model.calls), 1)
+        self.assertEqual(result["missing_fact"], "age_years")
 
     def test_application_checklist_progress_resumes_without_another_search(self) -> None:
         model = FakeModel("Your read-only checklist is ready.")
@@ -727,6 +730,83 @@ class BoundedOrchestratorTests(unittest.TestCase):
             [trace["node"] for trace in second["trace"][-2:]],
             ["route", "application"],
         )
+
+    def test_how_to_apply_in_every_language_gets_application_help_without_a_router(self) -> None:
+        service = SchemeSearchService(build_chunks((record_fixture(name="Pradhan Mantri Mudra Yojana"),)))
+        for locale, message in (
+            (SupportedLocale.HINDI, "मुद्रा के लिए आवेदन कैसे करें?"),
+            (SupportedLocale.MARATHI, "मुद्रा साठी अर्ज कसा करायचा?"),
+            (SupportedLocale.BENGALI, "মুদ্রা প্রকল্পে কীভাবে আবেদন করব?"),
+            (SupportedLocale.ASSAMESE, "মুদ্ৰা আঁচনিত কেনেকৈ আবেদন কৰিব?"),
+            # Tamil script writes d as t, so the name is kept in Latin letters here.
+            (SupportedLocale.TAMIL, "Mudra திட்டத்திற்கு எப்படி விண்ணப்பிப்பது?"),
+            (SupportedLocale.TELUGU, "ముద్ర పథకానికి ఎలా దరఖాస్తు చేయాలి?"),
+            (SupportedLocale.GUJARATI, "મુદ્રા યોજના માટે અરજી કેવી રીતે કરવી?"),
+            (SupportedLocale.MALAYALAM, "മുദ്ര പദ്ധതിക്ക് എങ്ങനെ അപേക്ഷിക്കാം?"),
+            (SupportedLocale.PUNJABI, "ਮੁਦਰਾ ਯੋਜਨਾ ਲਈ ਅਰਜ਼ੀ ਕਿਵੇਂ ਦੇਣੀ ਹੈ?"),
+            (SupportedLocale.ODIA, "ମୁଦ୍ରା ଯୋଜନା ପାଇଁ କିପରି ଆବେଦନ କରିବେ?"),
+        ):
+            with self.subTest(locale=locale):
+                orchestrator = BoundedOrchestrator(FakeModel(), service)
+                state = orchestrator.initial_state(message=message, locale=locale, run_id="apply")
+
+                result = asyncio.run(orchestrator.graph.ainvoke(state))
+
+                self.assertEqual(result["intent"], "application_help")
+
+
+class SupportNeedReplyTests(unittest.TestCase):
+    def test_a_topic_reply_answers_the_need_question_but_a_scheme_name_does_not(self) -> None:
+        class NamingSearch(FakeSearchService):
+            # Like the real index, a bare topic word can look like a scheme name.
+            def scheme_name_match(self, query):
+                return any(word in query.casefold() for word in ("pension", "पेंशन", "housing", "gatidhara")) or None
+
+            def names_scheme_in_full(self, query):
+                return "Atal Pension Yojana" in query
+
+        for reply, router, is_answer in (
+            ("पेंशन", None, True),
+            ("pension", None, True),
+            ("housing", None, True),
+            ("pension", "pension", True),
+            ("Gatidhara Scheme", None, False),
+            ("Atal Pension Yojana", None, False),
+            ("Gatidhara Scheme", "Gatidhara Scheme", False),
+        ):
+            with self.subTest(reply=reply, router=router):
+                database = SqliteDatabase.in_memory()
+                self.addCleanup(database.close)
+                router_model = router and FakeModel(json.dumps(
+                    {"intent": "scheme_explanation", "english_query": router}
+                ))
+                orchestrator = BoundedOrchestrator(
+                    FakeModel(), NamingSearch(accepted_response()),
+                    checkpointer=SqliteCheckpointSaver(database), router_model=router_model,
+                )
+
+                def say(message, turn):
+                    state = orchestrator.initial_state(
+                        message=message, locale=SupportedLocale.ENGLISH, run_id=f"turn-{turn}",
+                    )
+                    return asyncio.run(orchestrator.graph.ainvoke(
+                        state, config={"configurable": {"thread_id": "need"}},
+                    ))
+
+                # The opening turns run without the router so both cases start alike.
+                orchestrator._router_model = None
+                say("Which schemes am I eligible for?", 1)
+                self.assertTrue(say("Kerala", 2)["awaiting_support_need"])
+                orchestrator._router_model = router_model
+                result = say(reply, 3)
+
+                if is_answer:
+                    self.assertEqual(result["intent"], "scheme_discovery")
+                    self.assertEqual(result["missing_fact"], "age_years")
+                    orchestrator._router_model = None
+                    self.assertNotEqual(say("नहीं", 4)["intent"], "out_of_scope")
+                else:
+                    self.assertEqual(result["intent"], "scheme_explanation")
 
 
 if __name__ == "__main__":
