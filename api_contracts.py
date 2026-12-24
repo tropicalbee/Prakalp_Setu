@@ -137,6 +137,7 @@ _ERROR_MESSAGES: Mapping[SupportedLocale, str] = {
 _OPAQUE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _CHUNK_HEADER_PATTERN = re.compile(r"\AScheme Name:[^\n]*\n(?:[^\n]*\n){3}")
 MAX_SOURCE_EXCERPT_CHARS = 700
+MAX_CRITERIA = 100
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 SSEEventName = Literal["status", "token", "sources", "result", "error", "done"]
 _SSE_EVENT_NAMES = frozenset(
@@ -247,6 +248,20 @@ def source_excerpt(supporting_text: str) -> str:
     return f"{body[:MAX_SOURCE_EXCERPT_CHARS].rsplit(' ', 1)[0]}..."
 
 
+def _web_address(value: object) -> str | None:
+    return value if isinstance(value, str) and value.startswith(("http://", "https://")) else None
+
+
+def _criterion_rank(criterion: object) -> int:
+    """Checkable criteria first, then exclusions, then the rest."""
+
+    if not isinstance(criterion, Mapping):
+        return 2
+    if criterion.get("fact_key") is not None:
+        return 0
+    return 1 if "exclu" in str(criterion.get("operator", "")) else 2
+
+
 def _append_evidence_sources(
     evidence: object,
     sources: list[dict[str, object]],
@@ -277,6 +292,8 @@ def _append_evidence_sources(
                 "supporting_text": supporting_text,
                 "excerpt": source_excerpt(supporting_text),
                 "source_url": item.get("source_url"),
+                "myscheme_url": _web_address(item.get("myscheme_url")),
+                "reference_url": _web_address(item.get("reference_url")),
                 "last_verified_at": item.get("last_verified_at"),
                 "publication_status": item.get("publication_status"),
                 "source_status": item.get("source_status"),
@@ -313,14 +330,18 @@ def eligibility_result(result: Mapping[str, Any]) -> dict[str, object] | None:
     criteria = assessment.get("criteria")
     if level not in {"likely", "possible", "unknown", "unlikely"}:
         return None
-    if not isinstance(criteria, list) or len(criteria) > 100:
+    if not isinstance(criteria, list):
         return None
     try:
         serialized = json.dumps(assessment, ensure_ascii=False, separators=(",", ":"))
         copied = json.loads(serialized)
     except (TypeError, ValueError):
         return None
-    return copied if isinstance(copied, dict) else None
+    if not isinstance(copied, dict):
+        return None
+    if len(criteria) > MAX_CRITERIA:
+        copied["criteria"] = sorted(copied["criteria"], key=_criterion_rank)[:MAX_CRITERIA]
+    return copied
 
 
 def application_result(result: Mapping[str, Any]) -> dict[str, object] | None:

@@ -25,7 +25,13 @@ from orchestration import (
     written_in_locale,
 )
 from provider_io import ProviderIOSettings
-from retrieval import RetrievalEvidence, SearchResponse, _canonical_term, query_terms
+from retrieval import (
+    RetrievalEvidence,
+    SchemeNameIndex,
+    SearchResponse,
+    _canonical_term,
+    query_terms,
+)
 from scheme_ingestion import plain_scheme_text, select_runtime_index_path
 
 
@@ -221,6 +227,310 @@ class GroundingTests(unittest.TestCase):
         self.assertEqual(result["trace"][-1]["outcome"], "model_unavailable")
 
 
+class NumberClaimTests(unittest.TestCase):
+    SOURCE = (
+        "Rs. 6000 per annum per family, paid in three equal installments of Rs. 2000 each, "
+        "every four months."
+    )
+
+    def test_correct_answers_are_not_rejected(self) -> None:
+        for answer in (
+            "\u20b96,000 per year in three instalments of \u20b92,000.",
+            "You get \u20b96,000 a year as \u20b92,000 per instalment.",
+            "\u20b92,000 is paid every four months, \u20b96,000 in a year.",
+            "आपको हर साल \u20b96,000 मिलते हैं, \u20b92,000 की तीन किस्तों में।",
+            "हर चार महीने में \u20b92,000 मिलते हैं।",
+            "আপনি বছরে \u20b96,000 পাবেন, \u20b92,000 করে তিনটি কিস্তিতে।",
+        ):
+            with self.subTest(answer=answer):
+                self.assertEqual(unsupported_figures(answer, (self.SOURCE,)), frozenset())
+
+    def test_wrong_periods_and_small_claims_are_rejected(self) -> None:
+        for answer, figure in (
+            ("You get 2,000 a year.", 2000.0),
+            ("You get \u20b92,000 every month.", 2000.0),
+            ("It is a loan at 4% interest.", 4.0),
+            ("It runs for nine years.", 9.0),
+            ("आपको 5 साल तक मिलेगा।", 5.0),
+            ("You get \u20b95.", 5.0),
+        ):
+            with self.subTest(answer=answer):
+                self.assertIn(figure, unsupported_figures(answer, (self.SOURCE,)))
+
+    def test_a_figure_needs_the_same_kind_of_unit(self) -> None:
+        source = ("Interest is 7 per cent. A loan of \u20b92 lakh for 5 years, "
+                  "paid every four months to 40 families.")
+        for answer in (
+            "Interest is 7% on \u20b92,00,000.",
+            "ब्याज 7 प्रतिशत है और कर्ज़ 2 लाख रुपये का है।",
+            "সুদ ৭ শতাংশ, ঋণ ২ লক্ষ টাকা।",
+            "শতকরা ৭ সুদ।",
+            "It runs for 5 years and reaches 40 families.",
+        ):
+            with self.subTest(answer=answer):
+                self.assertEqual(unsupported_figures(answer, (source,)), frozenset())
+        for answer, figure in (
+            ("Interest is 4%.", 4.0),
+            ("ब्याज 5 प्रतिशत है।", 5.0),
+            ("সুদ ৪০ শতাংশ।", 40.0),
+            ("You get \u20b97.", 7.0),
+            ("It runs for 7 years.", 7.0),
+            ("It runs for 4 years.", 4.0),
+        ):
+            with self.subTest(answer=answer):
+                self.assertIn(figure, unsupported_figures(answer, (source,)))
+
+    def test_a_percent_range_and_a_monthly_amount_keep_their_units(self) -> None:
+        source = "Interest of 4 to 6% and a pension of Rs. 500."
+        self.assertEqual(unsupported_figures("Interest starts at 4% and you get 500 মাসিক.", (source,)), frozenset())
+
+    def test_what_the_user_said_is_not_support(self) -> None:
+        search = Search(evidence("The benefit is Rs. 6,000.", section="benefits"))
+        orchestrator = BoundedOrchestrator(Model("Scheme scheme-a gives Rs. 99,000."), search)
+
+        result = run(orchestrator, "Explain the student scholarship of Rs. 99,000")
+
+        self.assertEqual(result["trace"][-1]["outcome"], "unsupported_figures")
+
+    def test_an_address_missing_from_the_evidence_is_rejected(self) -> None:
+        search = Search(evidence("Apply at https://real.gov.in/apply today.", section="overview"))
+        for reply, outcome in (
+            ("Visit https://real.gov.in/apply.", "response_created"),
+            ("Visit https://fake.example/apply.", "unsupported_url"),
+        ):
+            with self.subTest(reply=reply):
+                orchestrator = BoundedOrchestrator(Model(reply), search)
+                result = run(orchestrator, "Explain the student scholarship")
+                self.assertEqual(result["trace"][-1]["outcome"], outcome)
+
+
+class RateLimited(Exception):
+    status_code = 429
+    response = type("Response", (), {"headers": {"retry-after": "120"}})()
+
+
+class ModelFailureTests(unittest.TestCase):
+    def failing(self) -> Model:
+        return Model(RateLimited("Rate limit for org_secret123 reached (TPD): user text"))
+
+    def test_only_the_limit_code_and_wait_are_logged(self) -> None:
+        search = Search(evidence("The benefit is Rs. 6,000.", section="benefits"))
+        orchestrator = BoundedOrchestrator(self.failing(), search)
+
+        with self.assertLogs("prakalp_setu.orchestration", "WARNING") as logs:
+            run(orchestrator, "Explain the student scholarship")
+
+        text = "\n".join(logs.output)
+        self.assertIn("limit=TPD retry_after=120.0", text)
+        self.assertNotIn("org_secret123", text)
+        self.assertNotIn("user text", text)
+
+    def test_backup_answers_and_a_limited_primary_is_skipped(self) -> None:
+        search = Search(evidence("Text.", section="overview"))
+        primary, backup = self.failing(), Model("Scheme scheme-a may help.")
+        orchestrator = BoundedOrchestrator(primary, search, fallback_model=backup)
+
+        for _ in range(2):
+            result = run(orchestrator, "Explain the student scholarship")
+
+        self.assertEqual(result["response_text"], "Scheme scheme-a may help.")
+        self.assertEqual((primary.calls, backup.calls), (1, 2))
+
+    def test_router_backup_is_tried_once(self) -> None:
+        search = Search(evidence("Text.", section="overview"))
+        router = Model(RuntimeError("down"))
+        backup = Model('{"intent":"scheme_explanation","english_query":"backup query"}')
+        orchestrator = BoundedOrchestrator(
+            Model(), search, router_model=router, router_fallback_model=backup,
+        )
+
+        run(orchestrator, "Explain the student scholarship")
+
+        self.assertEqual((router.calls, backup.calls, search.calls), (1, 1, ["backup query"]))
+
+    def test_without_a_model_the_record_sentences_are_quoted_in_every_language(self) -> None:
+        text = (
+            "Scheme Name: S\nMinistry: M\nApplicable States: All\nSection: Benefits\n"
+            "Rs. 6000 is paid each year. It goes to the bank account. A third sentence."
+        )
+        markers = ("Please read the source details", "स्रोत का विवरण", "উৎসের বিবরণ", "மூல விவரங்களைப்",
+                   "మూల వివరాలు", "स्रोताचा तपशील", "સ્રોત વિગતો", "ഉറവിട വിവരങ്ങൾ", "ਸਰੋਤ ਦੇ ਵੇਰਵੇ",
+                   "ଉତ୍ସ ବିବରଣୀ", "উৎসৰ বিৱৰণ")
+        for locale in SupportedLocale:
+            with self.subTest(locale=locale):
+                orchestrator = BoundedOrchestrator(
+                    Model(RuntimeError("down")), Search(evidence(text, section="benefits")),
+                )
+                reply = run(orchestrator, "Explain the scholarship benefits", locale=locale)["response_text"]
+                self.assertTrue(any(marker in reply for marker in markers))
+                if locale is SupportedLocale.ENGLISH:
+                    self.assertIn("text from the scheme record", reply)
+                    self.assertNotIn("official", reply)
+                self.assertIn("Rs. 6000 is paid each year. It goes to the bank account.", reply)
+                self.assertNotIn("third", reply)
+                self.assertNotIn("Ministry", reply)
+
+
+class Conversation:
+    def __init__(self, test: unittest.TestCase, search: Search, **models) -> None:
+        database = SqliteDatabase.in_memory()
+        test.addCleanup(database.close)
+        self.model = models.pop("model", Model())
+        self.orchestrator = BoundedOrchestrator(
+            self.model, search, checkpointer=SqliteCheckpointSaver(database), **models,
+        )
+        self.turns = 0
+        self.locale = SupportedLocale.ENGLISH
+
+    def say(self, message: str):
+        self.turns += 1
+        state = self.orchestrator.initial_state(
+            message=message, locale=self.locale, run_id=f"turn-{self.turns}",
+        )
+        return asyncio.run(self.orchestrator.graph.ainvoke(
+            state, config={"configurable": {"thread_id": "conversation"}},
+        ))
+
+
+def named_search() -> Search:
+    search = Search(evidence("Text for students.", section="overview"))
+    search.scheme_name_match = lambda query: "Credit Card" in query or None
+    return search
+
+
+class IntakeTests(unittest.TestCase):
+    def test_a_scheme_question_during_intake_is_answered_and_facts_are_kept(self) -> None:
+        chat = Conversation(self, named_search())
+        chat.say("Which schemes am I eligible for?")
+        chat.say("I am a farmer")
+
+        result = chat.say("What is the Bihar Student Credit Card Scheme?")
+
+        self.assertEqual(result["intent"], "scheme_explanation")
+        self.assertEqual(result["response_text"], chat.model.response)
+        self.assertEqual({fact["key"] for fact in result["profile_facts"]}, {"is_farmer"})
+
+    def test_router_value_is_ignored_for_a_classified_question(self) -> None:
+        router = Model('{"intent":"scheme_discovery","english_query":"schemes"}')
+        chat = Conversation(self, named_search(), router_model=router)
+        chat.say("Which schemes am I eligible for?")
+        router.response = json.dumps({
+            "intent": "application_help", "english_query": "Credit Card", "pending_fact_value": "Kerala",
+        })
+
+        result = chat.say("അത് എങ്ങനെ")
+
+        self.assertEqual(result["intent"], "application_help")
+        self.assertFalse(result.get("profile_facts"))
+
+    def test_saying_no_to_everything_never_repeats_a_question(self) -> None:
+        chat = Conversation(self, Search(evidence("Text.", section="overview")))
+        replies = [chat.say("Which schemes am I eligible for?")["response_text"]]
+        for _ in range(3):
+            result = chat.say("no")
+            replies.append(result["response_text"])
+
+        self.assertEqual(len(set(replies)), len(replies))
+        self.assertNotIn("?", replies[2])
+        self.assertEqual(result["declined_facts"], ["state", "support_need"])
+        # Only the last "no", with nothing left open, is ordinary conversation.
+        self.assertEqual(chat.model.calls, 1)
+
+    def test_skipped_age_goes_on_to_the_search(self) -> None:
+        for reply in ("skip", "I don't want to say", "पता नहीं", "தெரியாது"):
+            with self.subTest(reply=reply):
+                search = Search(evidence("Text for students.", section="overview"))
+                chat = Conversation(self, search)
+                for message in ("Which schemes am I eligible for?", "Bihar", "education"):
+                    chat.say(message)
+
+                result = chat.say(reply)
+
+                self.assertEqual(result["declined_facts"], ["age_years"])
+                self.assertEqual(len(search.calls), 1)
+                self.assertNotEqual(result["missing_fact"], "age_years")
+
+    def test_a_correction_updates_the_stored_fact(self) -> None:
+        chat = Conversation(self, Search())
+        chat.say("Which schemes am I eligible for?")
+        chat.say("Bihar")
+
+        result = chat.say("Sorry, I live in Kerala")
+
+        self.assertEqual(result["intent"], "scheme_discovery")
+        self.assertEqual(
+            [(fact["value"], fact["status"]) for fact in result["profile_facts"]],
+            [("Kerala", "user_asserted")],
+        )
+
+    def test_router_facts_are_validated_before_use(self) -> None:
+        router = Model(json.dumps({
+            "intent": "scheme_discovery", "english_query": "schemes",
+            "facts": {"is_farmer": True, "age_years": 500, "state": "Atlantis", "caste": "x"},
+        }))
+        chat = Conversation(self, Search(), router_model=router)
+
+        result = chat.say("मुझे मदद चाहिए")
+
+        self.assertEqual([(f["key"], f["value"]) for f in result["profile_facts"]], [("is_farmer", True)])
+
+    def test_the_end_of_a_long_message_reaches_router_and_search(self) -> None:
+        filler = "My family has many worries to describe. " * 40
+        message = f"{filler * 2}What is the Bihar Student Credit Card Scheme? {filler}"
+        search = named_search()
+        chat = Conversation(self, search)
+        result = chat.say(message)
+        self.assertEqual(result["intent"], "scheme_explanation")
+        self.assertIn("Bihar Student Credit Card Scheme?", search.calls[0])
+        self.assertLessEqual(len(search.calls[0]), 500)
+
+        seen: list[str] = []
+
+        class Router:
+            async def ainvoke(self, messages):
+                seen.append(json.loads(messages[-1].content)["message"])
+                return AIMessage(content="{}")
+
+        Conversation(self, named_search(), router_model=Router()).say("a" * 3000 + "END")
+        self.assertTrue(seen[0].endswith("END"))
+        self.assertLess(len(seen[0]), 2100)
+
+
+class ComposerInputTests(unittest.TestCase):
+    def test_exclusions_and_all_eligibility_chunks_are_loaded(self) -> None:
+        calls: list[tuple] = []
+
+        class Recording(Search):
+            def scheme_evidence(self, scheme_id, *, sections, per_section: int = 3):
+                calls.append((tuple(sections), per_section))
+                return ()
+
+        run(
+            BoundedOrchestrator(Model(), Recording(evidence("Text."))),
+            "Am I eligible for this scholarship?",
+        )
+
+        self.assertIn((("eligibility", "exclusions"), 12), calls)
+
+    def test_the_second_scheme_reaches_the_writer(self) -> None:
+        items = [
+            {"scheme_id": scheme, "supporting_text": f"{number}" + "y" * 1_200}
+            for scheme in ("first", "second")
+            for number in range(6)
+        ]
+        kept = [item["scheme_id"] for item in json.loads(_bounded_evidence_json(items))]
+        self.assertEqual(kept.count("first"), kept.count("second"))
+        self.assertGreater(kept.count("second"), 0)
+
+    def test_only_the_first_question_is_kept(self) -> None:
+        search = Search(evidence("Text.", section="overview"))
+        orchestrator = BoundedOrchestrator(Model("Are you a student? Do you farm?"), search)
+
+        result = run(orchestrator, "Explain the student scholarship")
+
+        self.assertEqual(result["response_text"], "Are you a student?")
+
+
 class QueryUnderstandingTests(unittest.TestCase):
     def test_model_output_is_parsed_and_bounded(self) -> None:
         understanding = _understanding_from_text(
@@ -349,6 +659,66 @@ class AnswerLanguageTests(unittest.TestCase):
         self.assertEqual(model.calls, 2)
         self.assertIn("સ્રોત", result["response_text"])
         self.assertEqual(result["trace"][-1]["outcome"], "model_unavailable")
+
+
+class NoRouterTests(unittest.TestCase):
+    def chat(self, locale: SupportedLocale) -> Conversation:
+        search = Search(evidence("Text.", section="overview"))
+        index = SchemeNameIndex({"sathi": "Sabooj Sathi"})
+        search.scheme_name_match = lambda query: index.phrase_match(query)
+        search.names_scheme_in_full = lambda query: index.phrase_match(query) is not None
+        chat = Conversation(self, search)
+        chat.locale = locale
+        return chat
+
+    def test_broad_questions_in_every_language_start_intake(self) -> None:
+        for locale, message in (
+            (SupportedLocale.HINDI, "मैं किन योजनाओं के लिए पात्र हूँ?"),
+            (SupportedLocale.MARATHI, "मी कोणत्या योजनांसाठी पात्र आहे?"),
+            (SupportedLocale.BENGALI, "আমি কোন প্রকল্পের জন্য যোগ্য?"),
+            (SupportedLocale.ASSAMESE, "মই কোনবোৰ আঁচনিৰ বাবে যোগ্য?"),
+            (SupportedLocale.TAMIL, "நான் என்ன உதவித்தொகை பெற தகுதியானவன்?"),
+            (SupportedLocale.TELUGU, "నేను ఏ పథకాలకు అర్హుడిని?"),
+            (SupportedLocale.GUJARATI, "હું કઈ યોજનાઓ માટે પાત્ર છું?"),
+            (SupportedLocale.MALAYALAM, "എനിക്ക് ഏതൊക്കെ പദ്ധതികൾക്ക് അർഹതയുണ്ട്?"),
+            (SupportedLocale.PUNJABI, "ਮੈਂ ਕਿਹੜੀਆਂ ਯੋਜਨਾਵਾਂ ਲਈ ਯੋਗ ਹਾਂ?"),
+            (SupportedLocale.ODIA, "ମୁଁ କେଉଁ ଯୋଜନା ପାଇଁ ଯୋଗ୍ୟ?"),
+        ):
+            with self.subTest(locale=locale):
+                result = self.chat(locale).say(message)
+                self.assertEqual(result["intent"], "scheme_discovery")
+                self.assertEqual(result["missing_fact"], "state")
+
+    def test_hindi_intake_continues_through_state_need_and_refusal(self) -> None:
+        chat = self.chat(SupportedLocale.HINDI)
+        chat.say("मैं किन योजनाओं के लिए पात्र हूँ?")
+        self.assertTrue(chat.say("राजस्थान")["awaiting_support_need"])
+        self.assertEqual(chat.say("पेंशन")["missing_fact"], "age_years")
+        self.assertEqual(chat.say("नहीं")["intent"], "scheme_discovery")
+
+    def test_an_unreadable_short_reply_repeats_the_open_question(self) -> None:
+        chat = self.chat(SupportedLocale.ENGLISH)
+        chat.say("Which schemes am I eligible for?")
+        asked = chat.say("qwerty 21")
+        self.assertEqual(asked["response_text"], profile_question(SupportedLocale.ENGLISH, "state"))
+        chat.say("Kerala")
+        need = chat.say("zzz")
+        self.assertTrue(need["awaiting_support_need"])
+        self.assertEqual(need["intent"], "scheme_discovery")
+
+        off_topic = chat.say("please write me a long poem about the sea")
+
+        self.assertEqual(off_topic["intent"], "out_of_scope")
+
+    def test_a_named_scheme_question_gets_the_intent_it_asks_for(self) -> None:
+        for message, intent in (
+            ("How do I apply for Sabooj Sathi?", "application_help"),
+            ("Who is eligible for Sabooj Sathi?", "eligibility_navigation"),
+            ("Sabooj Sathi এর কী কী সুবিধা?", "scheme_explanation"),
+            ("What does Sabooj Sathi cover?", "scheme_explanation"),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(self.chat(SupportedLocale.ENGLISH).say(message)["intent"], intent)
 
 
 class RouterSafetyTests(unittest.TestCase):
@@ -502,17 +872,6 @@ class OperationalTests(unittest.TestCase):
                 ),
                 root / "custom",
             )
-
-    def test_expired_persistent_chats_are_listed_for_cloud_cleanup(self) -> None:
-        database = SqliteDatabase.in_memory()
-        self.addCleanup(database.close)
-        store = ConversationStore(database, clock=lambda: 1000.0)
-        store.register_conversation("a" * 32, "o" * 32, "persistent", 30, 500.0)
-        store.register_conversation("b" * 32, "o" * 32, "session_only", None, 500.0)
-        store.register_conversation("c" * 32, "o" * 32, "persistent", 30, 5000.0)
-
-        self.assertEqual(store.expired_persistent_ids(), ("a" * 32,))
-
 
 class ReadableTextTests(unittest.TestCase):
     def test_scheme_markup_is_removed(self) -> None:

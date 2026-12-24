@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -25,6 +32,23 @@ from langgraph.checkpoint.base import (
     get_checkpoint_id,
     get_checkpoint_metadata,
 )
+
+logger = logging.getLogger("prakalp_setu")
+
+DELETION_MARKER_SECONDS = 86400
+
+
+async def run_periodically(
+    action: Callable[[], Awaitable[object]], interval_seconds: float,
+) -> None:
+    """Run now and then on every interval until cancelled. A failure never ends the loop."""
+
+    while True:
+        try:
+            await action()
+        except Exception as error:
+            logger.warning("Expired chat purge failed error_type=%s", type(error).__name__)
+        await anyio.sleep(interval_seconds)
 
 
 class ConversationAuthorizationError(PermissionError):
@@ -64,6 +88,7 @@ class ConversationPrivacy:
     storage_mode: str
     retention_days: int | None
     expires_at: float
+    cloud_copy: bool = False
 
 
 class SqliteDatabase:
@@ -78,10 +103,17 @@ class SqliteDatabase:
     ) -> None:
         self._target = target
         self._uri = uri
+        # Shared-cache memory databases cannot use WAL, so they stay serialised.
+        self._in_memory = keep_alive
         self._lock = threading.RLock()
+        self._connections: dict[threading.Thread, sqlite3.Connection] = {}
+        self._connections_lock = threading.Lock()
         self._keeper: sqlite3.Connection | None = None
         if keep_alive:
             self._keeper = self._new_connection()
+        else:
+            with self.connection() as connection:
+                connection.execute("PRAGMA journal_mode = WAL")
         self._setup()
 
     @classmethod
@@ -110,24 +142,52 @@ class SqliteDatabase:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA secure_delete = ON")
+        if not self._in_memory:
+            connection.execute("PRAGMA synchronous = NORMAL")
+        return connection
+
+    def _thread_connection(self) -> sqlite3.Connection:
+        thread = threading.current_thread()
+        connection = self._connections.get(thread)
+        if connection is None:
+            connection = self._new_connection()
+            with self._connections_lock:
+                # Worker threads retire when idle, so their connections are closed here.
+                for dead in [item for item in self._connections if not item.is_alive()]:
+                    self._connections.pop(dead).close()
+                self._connections[thread] = connection
         return connection
 
     @contextmanager
     def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
-        with self._lock:
-            connection = self._new_connection()
+        # Queue writers here: ones sleeping in SQLite's busy handler can wait far too long.
+        with self._lock if write or self._in_memory else nullcontext():
+            connection = self._new_connection() if self._in_memory else self._thread_connection()
             try:
                 if write:
                     connection.execute("BEGIN IMMEDIATE")
                 yield connection
                 if write:
                     connection.commit()
-            except Exception:
+            except BaseException:
                 if write:
                     connection.rollback()
                 raise
             finally:
-                connection.close()
+                if self._in_memory:
+                    connection.close()
+
+    def truncate_wal(self) -> None:
+        """Drop deleted text from the write-ahead log. A busy log is retried by the next purge."""
+
+        if self._in_memory:
+            return
+        try:
+            with self.connection() as connection:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        except sqlite3.OperationalError:
+            logger.warning("Write-ahead log was not truncated")
 
     def _setup(self) -> None:
         with self.connection(write=True) as connection:
@@ -177,7 +237,8 @@ class SqliteDatabase:
                     ),
                     retention_days INTEGER,
                     expires_at REAL NOT NULL,
-                    created_at REAL NOT NULL
+                    created_at REAL NOT NULL,
+                    cloud_copy INTEGER NOT NULL DEFAULT 0
                 );
 
                 CREATE TABLE IF NOT EXISTS conversation_turns (
@@ -207,6 +268,11 @@ class SqliteDatabase:
                     FOREIGN KEY (conversation_id)
                         REFERENCES conversations(conversation_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS deleted_conversations (
+                    conversation_id TEXT PRIMARY KEY,
+                    deleted_at REAL NOT NULL
+                );
                 """
             )
             conversation_columns = {
@@ -235,6 +301,14 @@ class SqliteDatabase:
                     WHERE expires_at IS NULL
                     """
                 )
+            if "cloud_copy" not in conversation_columns:
+                connection.execute(
+                    "ALTER TABLE conversations ADD COLUMN cloud_copy INTEGER NOT NULL DEFAULT 0"
+                )
+                # Older rows never recorded a cloud copy, so the column assumes persistent ones had one.
+                connection.execute(
+                    "UPDATE conversations SET cloud_copy = 1 WHERE storage_mode = 'persistent'"
+                )
             turn_columns = {
                 str(row["name"])
                 for row in connection.execute("PRAGMA table_info(conversation_turns)")
@@ -261,9 +335,36 @@ class SqliteDatabase:
         return bytes(row["value"])
 
     def close(self) -> None:
+        with self._connections_lock:
+            for connection in self._connections.values():
+                connection.close()
+            self._connections.clear()
         if self._keeper is not None:
             self._keeper.close()
             self._keeper = None
+
+
+def _is_deleted(connection: sqlite3.Connection, thread_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM deleted_conversations WHERE conversation_id = ?",
+        (thread_id,),
+    ).fetchone() is not None
+
+
+def _prune_checkpoints(connection: sqlite3.Connection, thread_id: str) -> None:
+    """Keep the latest checkpoint per namespace, which is all that resume reads."""
+
+    for table in ("checkpoint_writes", "checkpoints"):
+        connection.execute(
+            f"""
+            DELETE FROM {table}
+            WHERE thread_id = ? AND (checkpoint_ns, checkpoint_id) NOT IN (
+                SELECT checkpoint_ns, MAX(checkpoint_id) FROM checkpoints
+                WHERE thread_id = ? GROUP BY checkpoint_ns
+            )
+            """,
+            (thread_id, thread_id),
+        )
 
 
 class SqliteCheckpointSaver(BaseCheckpointSaver[int]):
@@ -414,25 +515,27 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[int]):
             get_checkpoint_metadata(config, metadata)
         )
         with self._database.connection(write=True) as connection:
-            connection.execute(
-                """
-                INSERT OR REPLACE INTO checkpoints (
-                    thread_id, checkpoint_ns, checkpoint_id,
-                    parent_checkpoint_id, checkpoint_type, checkpoint_blob,
-                    metadata_type, metadata_blob
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    thread_id,
-                    checkpoint_ns,
-                    checkpoint["id"],
-                    configurable.get("checkpoint_id"),
-                    checkpoint_type,
-                    checkpoint_blob,
-                    metadata_type,
-                    metadata_blob,
-                ),
-            )
+            # A reply still running after deletion must not bring the chat back.
+            if not _is_deleted(connection, thread_id):
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO checkpoints (
+                        thread_id, checkpoint_ns, checkpoint_id,
+                        parent_checkpoint_id, checkpoint_type, checkpoint_blob,
+                        metadata_type, metadata_blob
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        thread_id,
+                        checkpoint_ns,
+                        checkpoint["id"],
+                        configurable.get("checkpoint_id"),
+                        checkpoint_type,
+                        checkpoint_blob,
+                        metadata_type,
+                        metadata_blob,
+                    ),
+                )
         return {
             "configurable": {
                 "thread_id": thread_id,
@@ -453,6 +556,8 @@ class SqliteCheckpointSaver(BaseCheckpointSaver[int]):
         checkpoint_ns = str(configurable.get("checkpoint_ns", ""))
         checkpoint_id = str(configurable["checkpoint_id"])
         with self._database.connection(write=True) as connection:
+            if _is_deleted(connection, thread_id):
+                return
             for index, (channel, value) in enumerate(writes):
                 write_index = WRITES_IDX_MAP.get(channel, index)
                 value_type, value_blob = self.serde.dumps_typed(value)
@@ -614,7 +719,7 @@ class ConversationStore:
         with self._database.connection() as connection:
             row = connection.execute(
                 """
-                SELECT owner_id, storage_mode, retention_days, expires_at
+                SELECT owner_id, storage_mode, retention_days, expires_at, cloud_copy
                 FROM conversations
                 WHERE conversation_id = ?
                 """,
@@ -634,6 +739,7 @@ class ConversationStore:
                 else None
             ),
             expires_at=float(row["expires_at"]),
+            cloud_copy=bool(row["cloud_copy"]),
         )
 
     @staticmethod
@@ -654,6 +760,86 @@ class ConversationStore:
             result=raw_result if isinstance(raw_result, dict) else {},
         )
 
+    def _take_lease(
+        self,
+        connection: sqlite3.Connection,
+        conversation_id: str,
+        request_id: str,
+        run_id: str,
+    ) -> None:
+        now = self._clock()
+        connection.execute(
+            """
+            DELETE FROM active_conversation_runs
+            WHERE conversation_id = ? AND acquired_at < ?
+            """,
+            (conversation_id, now - self._run_lease_seconds),
+        )
+        active = connection.execute(
+            "SELECT 1 FROM active_conversation_runs WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        if active is not None:
+            raise ConversationBusyError("conversation already has an active run")
+        connection.execute(
+            """
+            INSERT INTO active_conversation_runs (
+                conversation_id, request_id, run_id, acquired_at
+            ) VALUES (?, ?, ?, ?)
+            """,
+            (conversation_id, request_id, run_id, now),
+        )
+
+    def acquire_run(self, conversation_id: str, run_id: str) -> None:
+        """Take the chat's run lease for a change that adds no turn."""
+
+        with self._database.connection(write=True) as connection:
+            if connection.execute(
+                "SELECT 1 FROM conversations WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone() is None:
+                raise ConversationAuthorizationError("conversation access denied")
+            self._take_lease(connection, conversation_id, run_id, run_id)
+
+    def release_run(self, conversation_id: str, run_id: str) -> None:
+        with self._database.connection(write=True) as connection:
+            connection.execute(
+                "DELETE FROM active_conversation_runs WHERE conversation_id = ? AND run_id = ?",
+                (conversation_id, run_id),
+            )
+
+    def update_application(
+        self, conversation_id: str, application: Mapping[str, object],
+    ) -> None:
+        """Make a reload show the same ticks as the graph state."""
+
+        with self._database.connection(write=True) as connection:
+            rows = connection.execute(
+                """
+                SELECT request_id, result_json FROM conversation_turns
+                WHERE conversation_id = ? AND status = 'completed'
+                ORDER BY sequence_number DESC
+                """,
+                (conversation_id,),
+            ).fetchall()
+            for row in rows:
+                result = json.loads(row["result_json"])
+                if isinstance(result, dict) and "application" in result:
+                    result["application"] = dict(application)
+                    connection.execute(
+                        """
+                        UPDATE conversation_turns SET result_json = ?
+                        WHERE conversation_id = ? AND request_id = ?
+                        """,
+                        (
+                            json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                            conversation_id,
+                            row["request_id"],
+                        ),
+                    )
+                    break
+            _prune_checkpoints(connection, conversation_id)
+
     def start_turn(
         self,
         *,
@@ -665,7 +851,6 @@ class ConversationStore:
         user_message: str,
     ) -> TurnStart:
         now = self._clock()
-        stale_before = now - self._run_lease_seconds
         with self._database.connection(write=True) as connection:
             owner_row = connection.execute(
                 """
@@ -681,13 +866,6 @@ class ConversationStore:
             ):
                 raise ConversationAuthorizationError("conversation access denied")
 
-            connection.execute(
-                """
-                DELETE FROM active_conversation_runs
-                WHERE conversation_id = ? AND acquired_at < ?
-                """,
-                (conversation_id, stale_before),
-            )
             existing = connection.execute(
                 """
                 SELECT * FROM conversation_turns
@@ -705,24 +883,7 @@ class ConversationStore:
             if existing is not None and existing["status"] == "completed":
                 return TurnStart(turn=self._stored_turn(existing), cached=True)
 
-            active = connection.execute(
-                """
-                SELECT request_id FROM active_conversation_runs
-                WHERE conversation_id = ?
-                """,
-                (conversation_id,),
-            ).fetchone()
-            if active is not None:
-                raise ConversationBusyError("conversation already has an active run")
-
-            connection.execute(
-                """
-                INSERT INTO active_conversation_runs (
-                    conversation_id, request_id, run_id, acquired_at
-                ) VALUES (?, ?, ?, ?)
-                """,
-                (conversation_id, request_id, run_id, now),
-            )
+            self._take_lease(connection, conversation_id, request_id, run_id)
             if existing is None:
                 sequence = int(
                     connection.execute(
@@ -825,6 +986,7 @@ class ConversationStore:
                 """,
                 (conversation_id, request_id, run_id),
             )
+            _prune_checkpoints(connection, conversation_id)
 
     def fail_turn(
         self,
@@ -867,11 +1029,15 @@ class ConversationStore:
             rows.reverse()
         return tuple(self._stored_turn(row) for row in rows)
 
-    @staticmethod
     def _delete_conversation_rows(
+        self,
         connection: sqlite3.Connection,
         conversation_id: str,
     ) -> None:
+        connection.execute(
+            "INSERT OR REPLACE INTO deleted_conversations (conversation_id, deleted_at) VALUES (?, ?)",
+            (conversation_id, self._clock()),
+        )
         connection.execute(
             "DELETE FROM checkpoint_writes WHERE thread_id = ?",
             (conversation_id,),
@@ -897,19 +1063,7 @@ class ConversationStore:
         self.authorize(conversation_id, owner_id)
         with self._database.connection(write=True) as connection:
             self._delete_conversation_rows(connection, conversation_id)
-
-    def expired_persistent_ids(self) -> tuple[str, ...]:
-        """Expired chats that may have a cloud copy to remove before local purge."""
-
-        with self._database.connection() as connection:
-            rows = connection.execute(
-                """
-                SELECT conversation_id FROM conversations
-                WHERE expires_at <= ? AND storage_mode = 'persistent'
-                """,
-                (self._clock(),),
-            ).fetchall()
-        return tuple(str(row["conversation_id"]) for row in rows)
+        self._database.truncate_wal()
 
     def purge_expired(self) -> int:
         with self._database.connection(write=True) as connection:
@@ -917,12 +1071,36 @@ class ConversationStore:
                 "SELECT conversation_id FROM conversations WHERE expires_at <= ?",
                 (self._clock(),),
             ).fetchall()
-            for row in rows:
-                self._delete_conversation_rows(
-                    connection,
-                    str(row["conversation_id"]),
+            expired = [str(row["conversation_id"]) for row in rows]
+            for conversation_id in expired:
+                self._delete_conversation_rows(connection, conversation_id)
+            for table in ("checkpoint_writes", "checkpoints"):
+                connection.execute(
+                    f"DELETE FROM {table} WHERE thread_id IN "
+                    "(SELECT conversation_id FROM deleted_conversations)"
                 )
-        return len(rows)
+            connection.execute(
+                "DELETE FROM deleted_conversations WHERE deleted_at < ?",
+                (self._clock() - DELETION_MARKER_SECONDS,),
+            )
+        self._database.truncate_wal()
+        return len(expired)
+
+    async def apurge_expired(self) -> int:
+        return await anyio.to_thread.run_sync(self.purge_expired)
+
+    async def aacquire_run(self, conversation_id: str, run_id: str) -> None:
+        await anyio.to_thread.run_sync(self.acquire_run, conversation_id, run_id)
+
+    async def arelease_run(self, conversation_id: str, run_id: str) -> None:
+        await anyio.to_thread.run_sync(self.release_run, conversation_id, run_id)
+
+    async def aupdate_application(
+        self, conversation_id: str, application: Mapping[str, object],
+    ) -> None:
+        await anyio.to_thread.run_sync(
+            self.update_application, conversation_id, application,
+        )
 
     async def aregister_conversation(
         self,
@@ -987,9 +1165,3 @@ class ConversationStore:
             conversation_id,
             owner_id,
         )
-
-    async def aexpired_persistent_ids(self) -> tuple[str, ...]:
-        return await anyio.to_thread.run_sync(self.expired_persistent_ids)
-
-    async def apurge_expired(self) -> int:
-        return await anyio.to_thread.run_sync(self.purge_expired)

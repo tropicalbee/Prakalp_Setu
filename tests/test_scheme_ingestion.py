@@ -19,6 +19,7 @@ from scheme_ingestion import (
     PreparedIndex,
     build_chunks,
     canonical_dataset_sha256,
+    documents_from_faqs,
     index_version,
     manifests_match,
     normalize_text,
@@ -570,6 +571,60 @@ class ManifestAndCliTests(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         build_index.assert_not_called()
         self.assertIn("No index files were written", output.getvalue())
+
+    def test_documents_come_from_general_faq_answers(self) -> None:
+        question = "Q: What documents are required?\nA: "
+        for answer, expected in (
+            (
+                "1. Aadhaar Card.\n2. Bank Passbook.\n3. 8-A Copy (land record).",
+                ("Aadhaar Card", "Bank Passbook", "8-A Copy (land record)"),
+            ),
+            (
+                "The required documents include identity proof (Aadhaar, PAN), "
+                "caste or income certificate, and a bank passbook, etc.<br>",
+                (
+                    "Identity proof (Aadhaar, PAN)",
+                    "Caste or income certificate",
+                    "A bank passbook",
+                ),
+            ),
+            ("Aadhaar card, aadhaar card, ration card.", ("Aadhaar card", "Ration card")),
+        ):
+            with self.subTest(answer=answer):
+                self.assertEqual(documents_from_faqs(question + answer), expected)
+
+    def test_unclear_document_answers_give_nothing(self) -> None:
+        for faqs in (
+            None,
+            "Q: What documents are required?\nA: Please see the guidelines.",
+            "Q: What documents are required?\nA: You must visit the office. Staff will help.",
+            "Q: What documents are required?\nA: Any one of the following: Aadhaar card, ration card.",
+            "Q: What documents are required?\nA: Identity proof such as Aadhaar, voter ID.",
+            "Q: Is an Aadhaar card mandatory?\nA: Aadhaar card, ration card.",
+            "Q: What additional documents are required after selection?\nA: Aadhaar card.",
+            "Q: Who verifies the documents?\nA: Aadhaar card, ration card.",
+            "Q: What documents are required?\nA: " + "identity certificate " * 10,
+        ):
+            with self.subTest(faqs=faqs):
+                self.assertEqual(documents_from_faqs(faqs), ())
+
+    def test_faq_documents_reach_chunk_metadata_without_changing_the_record(self) -> None:
+        faqs = "Q: What documents are required?\nA: Aadhaar card, ration card."
+        records, _ = validate_schemes([scheme_fixture(faqs=faqs)])
+
+        chunks = build_chunks(records)
+
+        self.assertEqual(records[0].required_documents, ())
+        self.assertEqual(
+            json.loads(chunks[0].metadata["required_documents"]),
+            ["Aadhaar card", "Ration card"],
+        )
+        listed, _ = validate_schemes(
+            [scheme_fixture(faqs=faqs, required_documents=["Land record"])]
+        )
+        self.assertEqual(
+            json.loads(build_chunks(listed)[0].metadata["required_documents"]), ["Land record"]
+        )
 
 
 if __name__ == "__main__":

@@ -265,6 +265,56 @@ class SessionSigner:
             raise SessionAuthenticationError("conversation access denied")
 
 
+def resume_cookie_samesite(environment: Mapping[str, str] | None = None) -> str:
+    values = os.environ if environment is None else environment
+    samesite = values.get("RESUME_COOKIE_SAMESITE", "lax").strip().lower()
+    if samesite not in {"lax", "strict", "none"}:
+        raise RuntimeError("RESUME_COOKIE_SAMESITE must be lax, strict or none")
+    return samesite
+
+
+def resume_origin_allowed(
+    origin: str | None, allowed: tuple[str, ...], samesite: str,
+) -> bool:
+    # A cross-site cookie is sent from any page, so the Origin must then be present.
+    if not origin:
+        return samesite != "none"
+    return origin in allowed
+
+
+class SecurityHeadersMiddleware:
+    """Pure ASGI, so streamed replies are passed through without buffering."""
+
+    def __init__(self, app, *, production: bool = False) -> None:
+        self.app = app
+        self._headers = [
+            (b"x-content-type-options", b"nosniff"),
+            (b"x-frame-options", b"DENY"),
+            (b"referrer-policy", b"no-referrer"),
+        ]
+        if production:
+            self._headers.append((b"strict-transport-security", b"max-age=31536000"))
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        headers = list(self._headers)
+        # The development docs pages load scripts, which this policy would block.
+        if not (path in {"/docs", "/redoc", "/openapi.json"} or path.startswith("/docs/")):
+            headers.append(
+                (b"content-security-policy", b"default-src 'none'; frame-ancestors 'none'")
+            )
+
+        async def send_with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), *headers]}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
 def configured_cors_origins(
     environment: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:

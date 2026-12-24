@@ -190,11 +190,40 @@ class StreamingContractTests(unittest.TestCase):
                 {"eligibility_assessment": {"level": "officially_eligible", "criteria": []}}
             )
         )
-        self.assertIsNone(
-            eligibility_result(
-                {"eligibility_assessment": {"level": "unknown", "criteria": [None] * 101}}
-            )
-        )
+
+    def test_long_assessments_are_trimmed_with_checkable_criteria_first(self) -> None:
+        manual = [{"fact_key": None, "operator": "manual_review"} for _ in range(120)]
+        exclusion = {"fact_key": None, "operator": "exclusion"}
+        checkable = {"fact_key": "age_years", "operator": "gte"}
+
+        trimmed = eligibility_result({"eligibility_assessment": {
+            "level": "unknown", "criteria": [*manual, exclusion, checkable],
+        }})
+
+        self.assertEqual(len(trimmed["criteria"]), 100)
+        self.assertEqual(trimmed["criteria"][:2], [checkable, exclusion])
+
+    def test_sources_carry_only_web_reference_urls(self) -> None:
+        for value, expected in (
+            ("https://example.gov.in/a", "https://example.gov.in/a"),
+            ("javascript:alert(1)", None),
+            (None, None),
+        ):
+            with self.subTest(value=value):
+                sources = retrieval_sources({"evidence": [{
+                    "scheme_id": "s", "section": "benefits",
+                    "supporting_text": "Text.", "reference_url": value, "myscheme_url": value,
+                }]})
+                self.assertEqual(sources[0]["reference_url"], expected)
+                self.assertEqual(sources[0]["myscheme_url"], expected)
+
+    def test_sources_saved_without_link_keys_still_load(self) -> None:
+        sources = retrieval_sources({"evidence": [{
+            "scheme_id": "s", "section": "benefits", "supporting_text": "Text.",
+        }]})
+
+        self.assertIsNone(sources[0]["myscheme_url"])
+        self.assertIsNone(sources[0]["reference_url"])
 
     def test_application_result_allows_only_guidance_checklists(self) -> None:
         assistance = {

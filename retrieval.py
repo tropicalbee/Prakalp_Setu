@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import heapq
 import json
 import math
 import re
 import unicodedata
+from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Callable, Iterable, Mapping, Sequence
+from urllib.parse import urlparse
 
+from indic_terms import INDIC_TERM_ALIASES
 from scheme_ingestion import MetadataValue, SchemeChunk
 
 
@@ -37,12 +41,21 @@ CONFIDENT_NAME_SCORE = 0.72
 TRIGRAM_MATCH_THRESHOLD = 0.36
 TRIGRAM_WORD_FLOOR = 0.25
 TRIGRAM_RARE_TERM_SCHEMES = 3
+# One transliterated word proves less: "thik" (okay) is close to "aarthik" and "dhanyavad"
+# (thanks) to "dhan", so short words are left to exact matching and longer ones must be closer.
+TRIGRAM_LONE_WORD_FLOOR = 0.35
+TRIGRAM_LONE_WORD_LENGTH = 5
 # all-MiniLM-L6-v2 cosine relevance: unrelated text sits near 0.3, matches above 0.6.
 VECTOR_NOISE_FLOOR = 0.42
 VECTOR_FULL_MATCH = 0.72
 # multilingual-e5-small sits higher: unrelated top hits near 0.80, matches above 0.86.
 E5_VECTOR_NOISE_FLOOR = 0.78
 E5_VECTOR_FULL_MATCH = 0.86
+MAX_ALTERNATIVE_QUERIES = 3
+ALTERNATIVE_QUERY_WEIGHT = 0.5
+# Off by default until measured: reject when the best scheme lacks the query's rarest known word.
+OFF_TOPIC_KEY_TERM_RULE = False
+TERM_CACHE_PASSAGES = 2048
 _ENGLISH_STOPWORDS = frozenset(
     {
         "a",
@@ -328,6 +341,42 @@ _DOMAIN_TERM_ALIASES = {
     "ନଥିପତ୍ର": "document",
     "କାଗଜପତ୍ର": "document",
     "दस्तावेज़": "document",
+    # "Loan" borrowed from English.
+    "लोन": "loan",
+    "লোন": "loan",
+    "லோன்": "loan",
+    "లోన్": "loan",
+    "ലോൺ": "loan",
+    "ਲੋਨ": "loan",
+    "ଲୋନ": "loan",
+    # Application, eligibility and benefit words, which pick a section of a scheme.
+    "आवेदन": "apply",
+    "अप्लाई": "apply",
+    "अर्ज": "apply",
+    "আবেদন": "apply",
+    "দরখাস্ত": "apply",
+    "விண்ணப்ப": "apply",
+    "దరఖాస్తు": "apply",
+    "అప్లై": "apply",
+    "અરજી": "apply",
+    "અપ્લાય": "apply",
+    "അപേക്ഷ": "apply",
+    "ਅਰਜ਼ੀ": "apply",
+    "ਅਪਲਾਈ": "apply",
+    "ଆବେଦନ": "apply",
+    "ଦରଖାସ୍ତ": "apply",
+    # Arjuna is a name that starts like the Marathi word for an application.
+    "अर्जुन": "arjuna",
+    "लायक": "eligibility",
+    "લાયક": "eligibility",
+    "પાત્ર": "eligibility",
+    "അർഹ": "eligibility",
+    "ਹੱਕਦਾਰ": "eligibility",
+    "फायदा": "benefit",
+    "फ़ायदा": "benefit",
+    "લાભ": "benefit",
+    "ആനുകൂല്യ": "benefit",
+    "சலுகை": "benefit",
 }
 
 _INVISIBLE_JOINERS = dict.fromkeys((0x200C, 0x200D))
@@ -337,20 +386,40 @@ def _normalized_text(value: str) -> str:
     return unicodedata.normalize("NFKC", value).translate(_INVISIBLE_JOINERS).casefold().strip()
 
 
-_NORMALIZED_DOMAIN_TERM_ALIASES = {
-    _normalized_text(term): canonical
-    for term, canonical in _DOMAIN_TERM_ALIASES.items()
-}
-_INFLECTED_ALIAS_PREFIXES: dict[str, tuple[tuple[str, str], ...]] = {}
-for _alias, _canonical in sorted(
-    _NORMALIZED_DOMAIN_TERM_ALIASES.items(),
-    key=lambda item: -len(item[0]),
-):
-    if not _alias.isascii() and len(_alias) >= 3:
-        _INFLECTED_ALIAS_PREFIXES[_alias[0]] = (
-            *_INFLECTED_ALIAS_PREFIXES.get(_alias[0], ()),
-            (_alias, _canonical),
-        )
+def _normalized_aliases(aliases: Mapping[str, str]) -> dict[str, str]:
+    return {_normalized_text(term): canonical for term, canonical in aliases.items()}
+
+
+# A Malayalam word-final chillu turns back into its consonant before a suffix.
+_CHILLU_BASES = dict(zip("\u0d7a\u0d7b\u0d7c\u0d7d\u0d7e\u0d7f", "\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15"))
+
+
+def _inflected_prefixes(aliases: Mapping[str, str]) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Indian-language aliases by first letter, longest first."""
+
+    prefixes: dict[str, tuple[tuple[str, str], ...]] = {}
+    for alias, canonical in sorted(
+        (
+            *aliases.items(),
+            *(
+                (alias[:-1] + _CHILLU_BASES[alias[-1]], canonical)
+                for alias, canonical in aliases.items()
+                if alias[-1] in _CHILLU_BASES
+            ),
+        ),
+        key=lambda item: -len(item[0]),
+    ):
+        if not alias.isascii() and len(alias) >= 3:
+            prefixes[alias[0]] = (*prefixes.get(alias[0], ()), (alias, canonical))
+    return prefixes
+
+
+# Topic search also reads the wider welfare vocabulary. Scheme names are matched without it,
+# so a word inside a name is romanized rather than translated.
+_NAME_ALIASES = _normalized_aliases(_DOMAIN_TERM_ALIASES)
+_NORMALIZED_DOMAIN_TERM_ALIASES = {**_normalized_aliases(INDIC_TERM_ALIASES), **_NAME_ALIASES}
+_NAME_PREFIXES = _inflected_prefixes(_NAME_ALIASES)
+_INFLECTED_ALIAS_PREFIXES = _inflected_prefixes(_NORMALIZED_DOMAIN_TERM_ALIASES)
 
 # Spoken shorthand that does not appear in official scheme names.
 _TERM_EXPANSIONS: Mapping[str, tuple[str, ...]] = {
@@ -367,6 +436,9 @@ _COMMON_SCHEME_NAMES: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
     (frozenset({"ayushman", "bharat"}), frozenset({"pradhan", "mantri", "jan", "arogya", "yojana"})),
     (frozenset({"mudra"}), frozenset({"pradhan", "mantri", "yojana"})),
 )
+# A name of this many words is a name even when all of them are common.
+LONG_NAME_WORDS = 5
+_BRACKETED_PATTERN = re.compile(r"[\(\[]([^()\[\]]*)[\)\]]")
 # These words pick a section of a scheme and never identify the scheme itself.
 _SECTION_TERMS = frozenset(
     {
@@ -392,6 +464,158 @@ _CHUNK_HEADER_PATTERN = re.compile(r"\A(?:[^\n]*\n){4}")
 _SPACED_PM_PATTERN = re.compile(
     "पी\\s+एम|পি\\s+এম|பி\\s+எம்|పీ\\s+ఎం|પી\\s+એમ|പി\\s+എം|ਪੀ\\s+ਐਮ|ପି\\s+ଏମ"
 )
+
+
+# Grammar words, question words and polite verbs of the Indian languages. The dataset is
+# English, so these only ever appear in queries.
+_INDIC_STOPWORDS = frozenset(
+    _normalized_text(word)
+    for word in """
+    का के की को में से पर ने है हैं था थे थी हो होता होती होते क्या कौन कौनसा कौनसी कैसे कैसा कब कहां कहाँ
+    क्यों कितना कितनी कितने और या भी ही तो यह ये वह वो इस उस इन उन इसके इसकी इसका उसके उसकी मैं मुझे मेरा
+    मेरी मेरे हम हमें हमारा आप आपको अपना अपनी लिए लिये बारे साथ वाली वाले वाला कोई कुछ सभी जो कि कृपया करें
+    करे करो कीजिए कीजिये करना करता करती सकता सकती सकते हूं हूँ बताएं बताएँ बताइए बताइये बताओ बताना समझाएं
+    समझाएँ समझाइए समझाओ व्याख्या वर्णन विवरण जानकारी दें दीजिए दीजिये दो देना चाहिए चाहता चाहती चाहते
+    मिलता मिलती मिलते मिलेगा मिलेगी
+    चा ची चे च्या ला ना मध्ये आहे आहेत काय कोण कोणती कोणते कोणता कसे कसा कधी कुठे किती आणि व किंवा मला
+    माझा माझी माझे आम्हाला तुम्ही साठी बद्दल सांगा सांगावे समजावा समजावून स्पष्ट करा माहिती द्या द्यावी हवी
+    हवे हवा पाहिजे मिळते मिळतात मिळेल करायचा करायची करायचे
+    কী কি কে কোন কোনটি কীভাবে কিভাবে কখন কোথায় কেন কত আমি আমার আমাকে আমরা আপনি আপনার এই সেই ওই এটি এটা
+    এর তার এবং ও বা জন্য সম্পর্কে বিষয়ে থেকে দিয়ে করে করুন করো করা করতে হয় হবে আছে পারি পারে পাব পাবো বলুন
+    করব করবো করিব কৰিম বলো বলবেন ব্যাখ্যা বর্ণনা বিবরণ তথ্য দিন দাও চাই গুলো গুলি দয়া যা সব
+    কেনেকৈ কেতিয়া কিমান মই মোৰ মোক আমি আপুনি আপোনাৰ ইয়াৰ তাৰ আৰু বাবে লাগে লাগিব পৰা কৰক কৰা কৰিব কওক
+    কওঁক বৰ্ণনা দিয়ক অনুগ্ৰহ পাৰোঁ পাম
+    என்ன எது எந்த எப்படி எப்போது எங்கே ஏன் எவ்வளவு யார் நான் என் எனக்கு எனது நாங்கள் நீங்கள் உங்கள் இந்த
+    அந்த இது அது இதன் அதன் மற்றும் அல்லது பற்றி பற்றிய குறித்து குறித்த இருந்து ஆகும் உள்ள உள்ளது உள்ளன
+    வேண்டும் முடியும் கிடைக்கும் விளக்கு விளக்கவும் விளக்குங்கள் விவரிக்கவும் சொல் சொல்லுங்கள் சொல்லவும்
+    கூறு கூறுங்கள் கூறவும் தரவும் தாருங்கள் தகவல் செய்யவும் செய்யுங்கள் தயவுசெய்து தயவு
+    ఏమిటి ఏమి ఏది ఎలా ఎప్పుడు ఎక్కడ ఎందుకు ఎంత ఎవరు నేను నా నాకు మేము మీరు మీ ఇది అది దీని దాని మరియు
+    లేదా గురించి కోసం నుండి యొక్క ఉంది ఉన్నాయి అవుతుంది కావాలి చేయండి చెప్పండి వివరించండి వివరించు
+    చేయాలి తెలియజేయండి తెలపండి ఇవ్వండి సమాచారం దయచేసి
+    શું શુ કોણ કયો કયા કઈ કેવી કેમ ક્યારે ક્યાં કેટલો કેટલી કેટલા હું મારો મારી મારું મારા મને અમે તમે
+    તમારા આ તે એ અને અથવા કે માટે વિશે થી માં છે હતું હોય શકું શકે જોઈએ કરો કરશો કરવી કહો જણાવો સમજાવો
+    રીતે વર્ણન વ્યાખ્યા માહિતી આપો મળે મળશે કૃપા કરીને નો ની નું ના
+    എന്ത് എന്താണ് എന്തെല്ലാം എന്തൊക്കെ ഏത് ഏതാണ് എങ്ങനെ എപ്പോൾ എവിടെ എന്തുകൊണ്ട് എത്ര ആര് ഞാൻ എന്റെ
+    എനിക്ക് ഞങ്ങൾ നിങ്ങൾ ഇത് അത് ഇതിന്റെ അതിന്റെ കൂടാതെ അല്ലെങ്കിൽ കുറിച്ച് വേണ്ടി നിന്ന് ആണ് ഉണ്ട്
+    ഉള്ള വേണം കഴിയും ലഭിക്കും വിശദീകരിക്കുക വിശദീകരിക്കൂ വിവരിക്കുക വിവരിക്കൂ പറയുക പറയൂ പറഞ്ഞുതരൂ തരൂ
+    നൽകുക വിവരങ്ങൾ ദയവായി
+    ਦਾ ਦੇ ਦੀ ਦੀਆਂ ਦਿਆਂ ਨੂੰ ਨੇ ਵਿੱਚ ਵਿਚ ਤੋਂ ਤੇ ਉੱਤੇ ਹੈ ਹਨ ਸੀ ਕੀ ਕੌਣ ਕਿਹੜਾ ਕਿਹੜੀ ਕਿਹੜੇ ਕਿਵੇਂ ਕਦੋਂ
+    ਕਿੱਥੇ ਕਿਉਂ ਕਿੰਨਾ ਕਿੰਨੀ ਮੈਂ ਮੇਰਾ ਮੇਰੀ ਮੇਰੇ ਮੈਨੂੰ ਅਸੀਂ ਤੁਸੀਂ ਤੁਹਾਡਾ ਇਹ ਉਹ ਇਸ ਉਸ ਅਤੇ ਜਾਂ ਵੀ ਹੀ
+    ਲਈ ਬਾਰੇ ਨਾਲ ਕਿਰਪਾ ਕਰਕੇ ਕਰੋ ਕਰਨ ਕਰਨਾ ਦੱਸੋ ਸਮਝਾਓ ਵਿਆਖਿਆ ਵਰਣਨ ਜਾਣਕਾਰੀ ਦਿਓ ਚਾਹੀਦਾ ਚਾਹੀਦੀ ਮਿਲਦਾ
+    ਮਿਲਦੀ ਸਕਦਾ ਸਕਦੀ ਹਾਂ ਦੇਣੀ ਦੇਣਾ
+    କଣ କିଏ କେଉଁ କେମିତି କିପରି କେବେ କେଉଁଠି କାହିଁକି କେତେ ମୁଁ ମୋ ମୋର ମୋତେ ଆମେ ଆପଣ ଆପଣଙ୍କ ଏହି ସେହି ଏହା ତାହା
+    ଏହାର ଏବଂ କିମ୍ବା ପାଇଁ ବିଷୟରେ ସମ୍ପର୍କରେ ରୁ ରେ ଅଛି ଅଟେ ହେବ କରନ୍ତୁ କରିବା କୁହନ୍ତୁ ବୁଝାନ୍ତୁ ବର୍ଣ୍ଣନା
+    କରିବେ ବ୍ୟାଖ୍ୟା ସୂଚନା ତଥ୍ୟ ଦିଅନ୍ତୁ ଦୟାକରି ଚାହୁଁଛି ମିଳିବ
+    """.split()
+)
+# "Scheme" takes many endings, so these are matched as word beginnings.
+_INDIC_SCHEME_WORDS = tuple(
+    _normalized_text(stem)
+    for stem in "योजन प्रकल्प যোজনা প্রকল্প প্ৰকল্প আঁচনি திட்ட పథక યોજના പദ്ധതി ਯੋਜਨਾ ଯୋଜନା".split()
+)
+
+
+def _is_indic_stopword(term: str) -> bool:
+    return term in _INDIC_STOPWORDS or term.startswith(_INDIC_SCHEME_WORDS)
+
+
+# The Indic Unicode blocks share the ISCII layout, so one table keyed by the offset
+# inside a block romanizes all of them.
+_INDIC_CONSONANTS = dict(
+    zip(
+        range(0x15, 0x3A),
+        "k kh g gh n ch chh j jh n t th d dh n t th d dh n n p ph b bh m y r r l l l v sh sh s h".split(),
+    )
+)
+_INDIC_VOWELS = dict(
+    zip(range(0x05, 0x15), "a a i i u u ri li e e e ai o o o au".split())
+)
+_INDIC_VOWEL_SIGNS = dict(
+    zip(range(0x3E, 0x4D), "a i i u u ri ri e e e ai o o o au".split())
+)
+# Nukta consonants and letters particular to one script.
+_INDIC_EXTRA_LETTERS = {
+    0x09CE: "t", 0x09DC: "r", 0x09DD: "rh", 0x09DF: "y", 0x09F0: "r", 0x09F1: "w",
+    0x0A5C: "r", 0x0B5F: "y", 0x0B71: "w",
+    0x0D7A: "n", 0x0D7B: "n", 0x0D7C: "r", 0x0D7D: "l", 0x0D7E: "l", 0x0D7F: "k",
+}
+_VIRAMAS = ("\u094d", "\u09cd", "\u0a4d", "\u0acd")
+# Devanagari, Bengali, Gurmukhi and Gujarati leave the last inherent vowel unspoken.
+_SCHWA_DROPPING_END = 0x0B00
+
+
+def _romanized(term: str) -> str:
+    """A rough Latin spelling, close enough for trigram matching of scheme names."""
+
+    parts: list[str] = []
+    pending_vowel = False
+    joined = False
+    doubled = False
+    for character in term:
+        code = ord(character)
+        if not 0x0900 <= code < 0x0D80:
+            continue
+        offset = code & 0x7F
+        consonant = _INDIC_EXTRA_LETTERS.get(code) or _INDIC_CONSONANTS.get(offset)
+        if consonant:
+            if pending_vowel:
+                parts.append("a")
+            if consonant == "v" and joined:
+                consonant = "w"
+            parts.append(consonant[0] + consonant if doubled else consonant)
+            doubled = False
+            # Khanda ta and chillus carry no vowel.
+            pending_vowel = not (code == 0x09CE or 0x0D7A <= code <= 0x0D7F)
+            joined = False
+        elif code == 0x0A71:
+            # Gurmukhi addak doubles the consonant after it.
+            if pending_vowel:
+                parts.append("a")
+            pending_vowel, doubled = False, True
+        elif offset == 0x4D:
+            pending_vowel, joined = False, True
+        elif offset in _INDIC_VOWEL_SIGNS:
+            parts.append(_INDIC_VOWEL_SIGNS[offset])
+            pending_vowel = joined = False
+        elif offset in _INDIC_VOWELS:
+            if pending_vowel:
+                parts.append("a")
+            parts.append(_INDIC_VOWELS[offset])
+            pending_vowel = joined = False
+        elif offset in (0x01, 0x02) or code == 0x0A70:
+            if pending_vowel:
+                parts.append("a")
+            parts.append("n")
+            pending_vowel = joined = False
+    # It is still spoken after a cluster ending in r, y or w, as in "mitra" and "kendra".
+    if pending_vowel and (
+        ord(term[-1]) >= _SCHWA_DROPPING_END
+        or len(parts) < 2
+        or (term[-2:-1] in _VIRAMAS and parts[-1] in {"r", "y", "v", "w"})
+    ):
+        parts.append("a")
+    return "".join(parts)
+
+
+# Words that mean farmer in topic search but spell "Kisan" inside a scheme name.
+_KISAN_AS_FARMER = tuple(_normalized_text(word) for word in ("किसान", "ਕਿਸਾਨ"))
+
+
+def _latin_name_query(query: str) -> str | None:
+    """The query as a scheme name would spell it, or None if nothing changes."""
+
+    if query.isascii():
+        return None
+    terms = query_terms(query, for_name=True)
+    latin = [term if term.isascii() else _romanized(term) for term in terms]
+    # A bare "farmer" is a topic, so it becomes "kisan" only beside another name word.
+    if ("pm" in terms or latin != list(terms)) and any(
+        word.startswith(_KISAN_AS_FARMER) for word in _unicode_terms(query)
+    ):
+        latin = ["kisan" if term == "farmer" else term for term in latin]
+    if latin == list(terms):
+        return None
+    return " ".join(latin)
 
 
 def _unicode_terms(value: str) -> tuple[str, ...]:
@@ -425,33 +649,39 @@ def _english_stem(term: str) -> str:
 
 
 @lru_cache(maxsize=200_000)
-def _canonical_term(raw_term: str) -> str:
-    aliased = _NORMALIZED_DOMAIN_TERM_ALIASES.get(raw_term)
+def _canonical_term(raw_term: str, for_name: bool = False) -> str:
+    aliases = _NAME_ALIASES if for_name else _NORMALIZED_DOMAIN_TERM_ALIASES
+    aliased = aliases.get(raw_term)
     if aliased is not None:
         return aliased
     if raw_term.isascii():
         stemmed = _english_stem(raw_term)
-        return _NORMALIZED_DOMAIN_TERM_ALIASES.get(stemmed, stemmed)
+        return aliases.get(stemmed, stemmed)
     # Indian languages inflect with suffixes, so a known stem can start a longer word.
-    for alias, canonical in _INFLECTED_ALIAS_PREFIXES.get(raw_term[0], ()):
+    prefixes = _NAME_PREFIXES if for_name else _INFLECTED_ALIAS_PREFIXES
+    for alias, canonical in prefixes.get(raw_term[0], ()):
         if raw_term.startswith(alias):
             return canonical
     return raw_term
 
 
-def index_terms(value: str) -> tuple[str, ...]:
+def index_terms(value: str, *, for_name: bool = False) -> tuple[str, ...]:
     """Tokens with repeats preserved, which BM25 needs for term frequency."""
 
     if not value.isascii():
         value = _SPACED_PM_PATTERN.sub(" pm ", value)
-    terms = (_canonical_term(raw_term) for raw_term in _unicode_terms(value))
+    terms = (
+        _canonical_term(raw_term, for_name)
+        for raw_term in _unicode_terms(value)
+        if raw_term.isascii() or not _is_indic_stopword(raw_term)
+    )
     return tuple(
         term for term in terms if len(term) >= 2 and term not in _ENGLISH_STOPWORDS
     )
 
 
-def query_terms(value: str) -> tuple[str, ...]:
-    return tuple(dict.fromkeys(index_terms(value)))
+def query_terms(value: str, *, for_name: bool = False) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(index_terms(value, for_name=for_name)))
 
 
 def _expansion_terms(terms: Iterable[str]) -> tuple[str, ...]:
@@ -479,6 +709,7 @@ def _word_similarity(first: str, second: str) -> float:
     return len(first_trigrams & second_trigrams) / len(first_trigrams | second_trigrams)
 
 
+@lru_cache(maxsize=16_384)
 def _metadata_values(value: MetadataValue | None) -> tuple[str, ...]:
     if not isinstance(value, str) or not value:
         return ()
@@ -489,6 +720,16 @@ def _metadata_values(value: MetadataValue | None) -> tuple[str, ...]:
     if isinstance(parsed, list) and all(isinstance(item, str) for item in parsed):
         return tuple(parsed)
     return (value,)
+
+
+@lru_cache(maxsize=4_096)
+def _normalized_values(value: MetadataValue | None) -> frozenset[str]:
+    return frozenset(_normalized_text(item) for item in _metadata_values(value))
+
+
+@lru_cache(maxsize=8_192)
+def _topic_text_terms(text: str) -> frozenset[str]:
+    return frozenset(query_terms(text))
 
 
 @dataclass(frozen=True)
@@ -507,37 +748,30 @@ class SearchFilters:
         if not self.include_inactive and publication_status.casefold() == "inactive":
             return False
 
-        available_states = {
-            _normalized_text(value)
-            for value in _metadata_values(metadata.get("states"))
-        }
         requested_states = {
             _normalized_text(value) for value in self.states if value.strip()
         }
-        if requested_states and "all" not in available_states:
-            if not requested_states.intersection(available_states):
+        if requested_states:
+            available_states = _normalized_values(metadata.get("states"))
+            if "all" not in available_states and not requested_states & available_states:
                 return False
 
-        available_categories = {
-            _normalized_text(value)
-            for value in _metadata_values(metadata.get("categories"))
-        }
         requested_categories = {
             _normalized_text(value) for value in self.categories if value.strip()
         }
-        if requested_categories and not requested_categories.intersection(
-            available_categories
+        if requested_categories and not requested_categories & _normalized_values(
+            metadata.get("categories")
         ):
             return False
         if self.topic_terms:
             topic_text = " ".join(
                 (
                     str(metadata.get("name", "")),
-                    *available_categories,
+                    *sorted(_normalized_values(metadata.get("categories"))),
                     *_metadata_values(metadata.get("tags")),
                 )
             )
-            if not set(self.topic_terms).intersection(query_terms(topic_text)):
+            if not _topic_text_terms(topic_text).intersection(self.topic_terms):
                 return False
         return True
 
@@ -572,6 +806,8 @@ class RetrievalEvidence:
     reranker_score: float
     required_documents: tuple[str, ...] = ()
     confidence: float = 0.0
+    myscheme_url: str = ""
+    reference_url: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -580,6 +816,8 @@ class RetrievalEvidence:
             "section": self.section,
             "supporting_text": self.supporting_text,
             "source_url": self.source_url or None,
+            "myscheme_url": self.myscheme_url or None,
+            "reference_url": self.reference_url or None,
             "last_verified_at": self.last_verified_at or None,
             "publication_status": self.publication_status,
             "source_status": self.source_status,
@@ -644,19 +882,24 @@ class LexicalIndex:
         if not chunks:
             raise ValueError("lexical index requires at least one chunk")
         self._chunks = tuple(chunks)
-        self._document_lengths: list[int] = []
+        document_lengths = array("i")
         postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
 
         for document_index, chunk in enumerate(self._chunks):
             frequencies = Counter(index_terms(_lexical_document(chunk)))
             document_length = sum(frequencies.values())
-            self._document_lengths.append(max(document_length, 1))
+            document_lengths.append(max(document_length, 1))
             for term, frequency in frequencies.items():
                 postings[term].append((document_index, frequency))
 
         self._postings = dict(postings)
-        self._average_document_length = sum(self._document_lengths) / len(
-            self._document_lengths
+        average_length = sum(document_lengths) / len(document_lengths)
+        self._length_norms = array(
+            "d",
+            (
+                BM25_K1 * (1 - BM25_B + BM25_B * (length / average_length))
+                for length in document_lengths
+            ),
         )
 
     def inverse_document_frequency(self, term: str) -> float:
@@ -691,19 +934,16 @@ class LexicalIndex:
                     allowed[document_index] = is_allowed
                 if not is_allowed:
                     continue
-                length_ratio = (
-                    self._document_lengths[document_index]
-                    / self._average_document_length
-                )
-                denominator = frequency + BM25_K1 * (1 - BM25_B + BM25_B * length_ratio)
+                denominator = frequency + self._length_norms[document_index]
                 scores[document_index] += inverse_document_frequency * (
                     frequency * (BM25_K1 + 1) / denominator
                 )
 
-        ordered = sorted(
+        ordered = heapq.nsmallest(
+            limit,
             scores.items(),
             key=lambda item: (-item[1], self._chunks[item[0]].document_id),
-        )[:limit]
+        )
         return tuple(
             LexicalMatch(chunk=self._chunks[index], score=score)
             for index, score in ordered
@@ -715,6 +955,19 @@ class SchemeNameMatch:
     scheme_id: str
     scheme_name: str
     score: float
+
+
+def _merged_name_matches(
+    first: Iterable[SchemeNameMatch],
+    second: Iterable[SchemeNameMatch],
+) -> list[SchemeNameMatch]:
+    """Each scheme once with its higher score, best first."""
+
+    best: dict[str, SchemeNameMatch] = {}
+    for item in (*first, *second):
+        if item.scheme_id not in best or item.score > best[item.scheme_id].score:
+            best[item.scheme_id] = item
+    return sorted(best.values(), key=lambda item: (-item.score, item.scheme_id))
 
 
 class SchemeNameIndex:
@@ -754,42 +1007,125 @@ class SchemeNameIndex:
             scheme_id: math.sqrt(sum(self._trigram_weights[item] ** 2 for item in trigrams))
             for scheme_id, trigrams in scheme_trigrams.items()
         }
+        self._build_phrases()
+
+    def _build_phrases(self) -> None:
+        """Full names and bracketed short names, keyed by their words; None if shared."""
+
+        full: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        short: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        for scheme_id, name in self._names.items():
+            full[_unicode_terms(name)].add(scheme_id)
+            for inner in _BRACKETED_PATTERN.findall(name):
+                words = _unicode_terms(inner)
+                # "SVANidhi" is a short name; "Gujarat" and "SHE" are not safe to read as one.
+                if any(sum(map(str.isupper, word)) >= 2 for word in inner.split()) and (
+                    len(words) > 1 or len(inner.strip()) >= 5
+                ):
+                    short[words].add(scheme_id)
+        # A short name many schemes carry is a board or a state, not a name.
+        unique_short = {words: ids for words, ids in short.items() if len(ids) == 1}
+        self._phrases = {
+            words: next(iter(ids)) if len(ids) == 1 else None
+            for words, ids in {**unique_short, **full}.items()
+            # Common topic words alone, such as "Education Loan", describe a need.
+            if len(words) >= LONG_NAME_WORDS
+            or any(
+                0 < len(self._postings.get(term, ())) <= TRIGRAM_RARE_TERM_SCHEMES
+                for term in query_terms(" ".join(words))
+            )
+        }
+        self._longest_phrase = max(map(len, self._phrases), default=0)
+
+    def phrase_match(self, query: str) -> SchemeNameMatch | None:
+        """The scheme whose whole name the query contains, taking the longest name."""
+
+        words = _unicode_terms(query)
+        for length in range(min(self._longest_phrase, len(words)), 0, -1):
+            found = {
+                self._phrases[phrase]
+                for start in range(len(words) - length + 1)
+                if (phrase := words[start : start + length]) in self._phrases
+            }
+            if found:
+                scheme_id = found.pop()
+                if found or scheme_id is None:
+                    return None
+                return SchemeNameMatch(scheme_id, self._names[scheme_id], 1.0)
+        return None
 
     def _weight(self, terms: Iterable[str]) -> float:
         return sum(self._weights.get(term, self._default_weight) for term in terms)
 
     def match(self, query: str, *, limit: int = 10) -> tuple[SchemeNameMatch, ...]:
+        """Match the query as written, then its Latin spelling if that did not settle it."""
+
+        matches = self._match(query)
+        if not matches or matches[0].score < CONFIDENT_NAME_SCORE:
+            latin_query = _latin_name_query(query)
+            if latin_query:
+                matches = _merged_name_matches(
+                    matches, self._match(latin_query, romanized=True)
+                )
+        named = self.phrase_match(query)
+        if named:
+            matches = [named, *(item for item in matches if item.scheme_id != named.scheme_id)]
+        return tuple(matches[:limit])
+
+    def _match(self, query: str, *, romanized: bool = False) -> list[SchemeNameMatch]:
         """Exact words first; trigrams only rescue a query they did not settle."""
 
         matches = self._word_matches(query)
         if not matches or matches[0].score < CONFIDENT_NAME_SCORE:
-            best = {item.scheme_id: item for item in matches}
-            for item in self._misspelled_matches(query):
-                if item.scheme_id not in best or item.score > best[item.scheme_id].score:
-                    best[item.scheme_id] = item
-            matches = sorted(best.values(), key=lambda item: (-item.score, item.scheme_id))
-        return tuple(matches[:limit])
+            matches = _merged_name_matches(
+                matches, self._misspelled_matches(query, romanized=romanized)
+            )
+        return matches
 
-    def _is_misspelling_of(self, terms: Iterable[str], scheme_id: str) -> bool:
+    def _is_misspelling_of(
+        self,
+        terms: Iterable[str],
+        scheme_id: str,
+        word_floor: float = TRIGRAM_WORD_FLOOR,
+        *,
+        same_initial: bool = False,
+    ) -> bool:
         """Every word resembles the name, and at least one is not spelled as it is there."""
 
         name_terms = self._terms[scheme_id] - _SECTION_TERMS
         closest = [
-            max((_word_similarity(term, name_term) for name_term in name_terms), default=0.0)
+            max(
+                (
+                    _word_similarity(term, name_term)
+                    for name_term in name_terms
+                    if not same_initial or term[0] == name_term[0]
+                ),
+                default=0.0,
+            )
             for term in terms
         ]
-        return TRIGRAM_WORD_FLOOR <= min(closest) < 1.0
+        return word_floor <= min(closest) < 1.0
 
-    def _misspelled_matches(self, query: str) -> list[SchemeNameMatch]:
+    def _misspelled_matches(
+        self,
+        query: str,
+        *,
+        romanized: bool = False,
+    ) -> list[SchemeNameMatch]:
         """Rank names by IDF-weighted trigram cosine, which survives spelling changes."""
 
-        terms = set(query_terms(query)) - _SECTION_TERMS - {"pm", "cm"}
+        terms = set(query_terms(query, for_name=True)) - _SECTION_TERMS - {"pm", "cm"}
         # A misspelling is missing from the names or looks like a rare one, as "krushak"
         # does. "old age pension" uses common words and must not become a named scheme.
         if not any(
             len(self._postings.get(term, ())) <= TRIGRAM_RARE_TERM_SCHEMES for term in terms
         ):
             return []
+        # A lone short word ("sad") is inside too many names to say which one was meant.
+        lone = len(terms) == 1
+        if lone and len(next(iter(terms))) < TRIGRAM_LONE_WORD_LENGTH:
+            return []
+        word_floor = TRIGRAM_LONE_WORD_FLOOR if lone else TRIGRAM_WORD_FLOOR
         query_trigrams = {trigram for term in terms for trigram in _word_trigrams(term)}
         query_norm = math.sqrt(
             sum(
@@ -805,7 +1141,10 @@ class SchemeNameIndex:
         matches: list[SchemeNameMatch] = []
         for scheme_id, overlap in overlaps.items():
             similarity = overlap / (query_norm * self._trigram_norms[scheme_id])
-            if similarity >= TRIGRAM_MATCH_THRESHOLD and self._is_misspelling_of(terms, scheme_id):
+            if similarity >= TRIGRAM_MATCH_THRESHOLD and self._is_misspelling_of(
+                # English typos keep the first letter; "night" is not "bright".
+                terms, scheme_id, word_floor, same_initial=not romanized
+            ):
                 # A match past the threshold is as trustworthy as a confident word match.
                 rescaled = (similarity - TRIGRAM_MATCH_THRESHOLD) / (1 - TRIGRAM_MATCH_THRESHOLD)
                 score = CONFIDENT_NAME_SCORE + (1 - CONFIDENT_NAME_SCORE) * rescaled
@@ -815,7 +1154,7 @@ class SchemeNameIndex:
         return matches
 
     def _word_matches(self, query: str) -> list[SchemeNameMatch]:
-        terms = query_terms(query)
+        terms = query_terms(query, for_name=True)
         core_terms = {
             *(term for term in terms if term not in _SECTION_TERMS),
             *(item for term in terms for item in _TERM_EXPANSIONS.get(term, ())),
@@ -862,10 +1201,18 @@ def _candidate_key(
     )
 
 
+def _english_terms(terms: Sequence[str]) -> Sequence[str]:
+    """Untranslated words cannot occur in the English records, so they would only dilute a match."""
+
+    translated = [term for term in terms if term.isascii()]
+    # One known word is too little to tell a real question from an off-topic sentence.
+    return translated if len(translated) >= 2 else terms
+
+
 def _english_query(query: str, terms: Sequence[str]) -> str:
     """English-only models read non-Latin text through its aliases."""
 
-    return query if query.isascii() else " ".join(terms)
+    return query if query.isascii() else " ".join(_english_terms(terms))
 
 
 def _bounded_score(value: float) -> float:
@@ -884,6 +1231,7 @@ class _Candidate:
     vector_score: float = 0.0
     vector_rank: int | None = None
     rerank_rank: int | None = None
+    alternative_score: float = 0.0
 
     @property
     def fused_score(self) -> float:
@@ -894,13 +1242,70 @@ class _Candidate:
         )
         if self.rerank_rank is not None:
             score += RERANK_WEIGHT / (RRF_K + self.rerank_rank)
-        return score
+        return score + self.alternative_score
 
     @property
     def profile_score(self) -> float:
         """Strength of the scheme as a whole, which never reorders its passages."""
 
         return 1 / (RRF_K + self.profile_rank) if self.profile_rank is not None else 0.0
+
+
+@lru_cache(maxsize=TERM_CACHE_PASSAGES)
+def _passage_terms(name: str, tags: str, categories: str, page_content: str) -> frozenset[str]:
+    """Only passages that become candidates are tokenized, and the common ones once."""
+
+    return frozenset(
+        index_terms(
+            " ".join(
+                (
+                    name,
+                    " ".join(_metadata_values(tags)),
+                    " ".join(_metadata_values(categories)),
+                    _chunk_body(page_content),
+                )
+            )
+        )
+    )
+
+
+def _candidate_terms(candidate: _Candidate) -> frozenset[str]:
+    return _passage_terms(
+        str(candidate.metadata.get("name", "")),
+        candidate.metadata.get("tags"),
+        candidate.metadata.get("categories"),
+        candidate.page_content,
+    )
+
+
+_LINK_PATTERN = re.compile(r"https?://[^\s<>\"\]|]+", re.IGNORECASE)
+
+
+def _government_link(text: str) -> str:
+    """First government link written in the passage; it is not a verified source."""
+
+    for match in _LINK_PATTERN.finditer(text):
+        link = match.group().rstrip(".,;:!?)([{}'*_`\u2019\u201d")
+        try:
+            parsed = urlparse(link)
+        except ValueError:
+            continue
+        host = parsed.hostname or ""
+        # A backslash or "@" makes browsers and urlparse disagree about the host.
+        if "@" in parsed.netloc or not re.fullmatch(r"[a-z0-9.:-]+", parsed.netloc, re.IGNORECASE):
+            continue
+        if host == "myscheme.gov.in" or host.endswith(".myscheme.gov.in"):
+            continue
+        if host in {"gov.in", "nic.in"} or host.endswith((".gov.in", ".nic.in")):
+            return link
+    return ""
+
+
+def _myscheme_url(metadata: Mapping[str, MetadataValue]) -> str:
+    slug = str(metadata.get("slug", ""))
+    if metadata.get("slug_collision_review_required") or not re.fullmatch(r"[a-z0-9-]+", slug):
+        return ""
+    return f"https://www.myscheme.gov.in/schemes/{slug}"
 
 
 def _evidence(
@@ -928,6 +1333,8 @@ def _evidence(
         reranker_score=round(reranker_score, 6),
         required_documents=_metadata_values(metadata.get("required_documents")),
         confidence=round(confidence, 6),
+        myscheme_url=_myscheme_url(metadata),
+        reference_url=_government_link(page_content),
     )
 
 
@@ -978,6 +1385,9 @@ class SchemeSearchService:
             return matches[0]
         return None
 
+    def names_scheme_in_full(self, query: str) -> bool:
+        return self._name_index.phrase_match(query) is not None
+
     def scheme_evidence(
         self,
         scheme_id: str,
@@ -1013,28 +1423,38 @@ class SchemeSearchService:
             None,
         )
 
-    def _coverage(self, terms: Sequence[str], candidate: _Candidate) -> float:
+    def _term_weights(self, terms: Sequence[str]) -> dict[str, float]:
+        return {
+            term: self._lexical_index.inverse_document_frequency(term)
+            for term in _english_terms(terms)
+        }
+
+    @staticmethod
+    def _coverage(weights: Mapping[str, float], candidate: _Candidate) -> float:
         """Share of the query's information content that this chunk contains."""
 
-        weights = {
-            term: self._lexical_index.inverse_document_frequency(term) for term in terms
-        }
         total_weight = sum(weights.values())
         if total_weight <= 0:
             return 0.0
-        chunk_terms = set(
-            index_terms(
-                " ".join(
-                    (
-                        str(candidate.metadata.get("name", "")),
-                        " ".join(_metadata_values(candidate.metadata.get("tags"))),
-                        " ".join(_metadata_values(candidate.metadata.get("categories"))),
-                        _chunk_body(candidate.page_content),
-                    )
-                )
-            )
-        )
+        chunk_terms = _candidate_terms(candidate)
         return sum(weight for term, weight in weights.items() if term in chunk_terms) / total_weight
+
+    def _lacks_key_term(
+        self,
+        terms: Sequence[str],
+        candidates: Iterable[_Candidate],
+    ) -> bool:
+        """True if no passage of the scheme has the query's rarest word known to the data."""
+
+        known = [
+            term
+            for term in terms
+            if term not in _SECTION_TERMS and term in self._lexical_index._postings
+        ]
+        if not known:
+            return False
+        key_term = max(known, key=self._lexical_index.inverse_document_frequency)
+        return not any(key_term in _candidate_terms(candidate) for candidate in candidates)
 
     def _vector_candidates(
         self,
@@ -1087,11 +1507,17 @@ class SchemeSearchService:
         *,
         filters: SearchFilters | None = None,
         limit: int = DEFAULT_RESULT_LIMIT,
+        alternative_queries: Sequence[str] = (),
     ) -> SearchResponse:
         normalized_query = query.strip()
         terms = query_terms(normalized_query)
         selected_filters = filters or SearchFilters()
-        if not normalized_query or not terms or limit < 1:
+        alternatives = [
+            (text, alternative_terms)
+            for text in dict.fromkeys(item.strip() for item in alternative_queries)
+            if text != normalized_query and (alternative_terms := query_terms(text))
+        ][:MAX_ALTERNATIVE_QUERIES]
+        if not normalized_query or not (terms or alternatives) or limit < 1:
             return SearchResponse(
                 query=normalized_query,
                 normalized_terms=terms,
@@ -1130,39 +1556,68 @@ class SchemeSearchService:
             )
             candidate.profile_rank = rank
 
-        vector_matches, vector_degraded = self._vector_candidates(
-            normalized_query,
-            terms,
-            selected_filters,
-        )
-        vector_rank = 0
-        for match in vector_matches:
-            if (
-                not match.page_content.strip()
-                or not str(match.metadata.get("scheme_id", "")).strip()
-                or not str(match.metadata.get("name", "")).strip()
-                or not str(match.metadata.get("section", "")).strip()
-            ):
-                vector_degraded = True
-                continue
-            if not selected_filters.matches(match.metadata):
-                continue
-            vector_rank += 1
-            key = _candidate_key(match.page_content, match.metadata)
-            candidate = candidates.setdefault(
-                key,
-                _Candidate(page_content=match.page_content, metadata=match.metadata),
+        vector_degraded = False
+
+        def add_vector_ranking(text: str, text_terms: Sequence[str], weight: float | None) -> None:
+            nonlocal vector_degraded
+            matches, degraded = self._vector_candidates(text, text_terms, selected_filters)
+            vector_degraded = vector_degraded or degraded
+            vector_rank = 0
+            for match in matches:
+                if (
+                    not match.page_content.strip()
+                    or not str(match.metadata.get("scheme_id", "")).strip()
+                    or not str(match.metadata.get("name", "")).strip()
+                    or not str(match.metadata.get("section", "")).strip()
+                ):
+                    vector_degraded = True
+                    continue
+                if not selected_filters.matches(match.metadata):
+                    continue
+                vector_rank += 1
+                key = _candidate_key(match.page_content, match.metadata)
+                candidate = candidates.setdefault(
+                    key,
+                    _Candidate(page_content=match.page_content, metadata=match.metadata),
+                )
+                candidate.vector_score = max(
+                    candidate.vector_score,
+                    _bounded_score(match.relevance_score),
+                )
+                if weight is None:
+                    candidate.vector_rank = vector_rank
+                else:
+                    candidate.alternative_score += weight / (RRF_K + vector_rank)
+
+        if terms:
+            add_vector_ranking(normalized_query, terms, None)
+        for text, alternative_terms in alternatives:
+            lexical = self._lexical_index.search(
+                (*alternative_terms, *_expansion_terms(alternative_terms)),
+                filters=selected_filters,
+                limit=self._candidate_limit,
             )
-            candidate.vector_score = max(
-                candidate.vector_score,
-                _bounded_score(match.relevance_score),
-            )
-            candidate.vector_rank = vector_rank
+            for rank, match in enumerate(lexical, start=1):
+                key = _candidate_key(match.chunk.page_content, match.chunk.metadata)
+                candidate = candidates.setdefault(
+                    key,
+                    _Candidate(page_content=match.chunk.page_content, metadata=match.chunk.metadata),
+                )
+                candidate.lexical_raw = max(candidate.lexical_raw, match.score)
+                candidate.alternative_score += ALTERNATIVE_QUERY_WEIGHT / (RRF_K + rank)
+            add_vector_ranking(text, alternative_terms, ALTERNATIVE_QUERY_WEIGHT)
 
         requested_section = self._requested_section(set(terms))
         name_scores: dict[str, float] = {}
         name_boosts: dict[str, float] = {}
-        for rank, match in enumerate(self._name_index.match(normalized_query), start=1):
+        name_matches = self._name_index.match(normalized_query)
+        if alternatives:
+            best_alternative = max(
+                (self._name_index.match(text) for text, _ in alternatives),
+                key=lambda matches: matches[0].score if matches else 0.0,
+            )
+            name_matches = tuple(_merged_name_matches(name_matches, best_alternative))
+        for rank, match in enumerate(name_matches, start=1):
             representative = self._section_chunk(match.scheme_id, requested_section)
             representative = representative or self._section_chunk(match.scheme_id, "overview")
             if representative is None or not selected_filters.matches(representative.metadata):
@@ -1199,6 +1654,7 @@ class SchemeSearchService:
             state_known=bool(selected_filters.states),
             limit=limit,
             vector_degraded=vector_degraded,
+            alternative_terms=[alternative_terms for _, alternative_terms in alternatives],
         )
         return replace(response, reranker_degraded=reranker_degraded)
 
@@ -1214,14 +1670,18 @@ class SchemeSearchService:
         state_known: bool,
         limit: int,
         vector_degraded: bool,
+        alternative_terms: Sequence[Sequence[str]] = (),
     ) -> SearchResponse:
+        term_weights = [self._term_weights(item) for item in (terms, *alternative_terms)]
+        by_candidates: dict[str, list[_Candidate]] = defaultdict(list)
         vector_active = self._vector_search is not None and not vector_degraded
         by_scheme: dict[str, list[RetrievalEvidence]] = defaultdict(list)
         scheme_scores: Counter[str] = Counter()
         for candidate in candidates:
             scheme_id = str(candidate.metadata.get("scheme_id", ""))
+            by_candidates[scheme_id].append(candidate)
             scheme_scores[scheme_id] += candidate.profile_score
-            coverage = self._coverage(terms, candidate)
+            coverage = max(self._coverage(weights, candidate) for weights in term_weights)
             confidence = coverage
             if vector_active:
                 semantic = _bounded_score(
@@ -1273,7 +1733,21 @@ class SchemeSearchService:
         best_confidence = max(
             item.confidence for evidence in by_scheme.values() for item in evidence
         )
-        if best_confidence < self._min_confidence:
+        off_topic = False
+        if OFF_TOPIC_KEY_TERM_RULE:
+            best_scheme = ranked_schemes[0]
+            strong_evidence = name_scores.get(best_scheme, 0.0) >= CONFIDENT_NAME_SCORE or (
+                vector_active
+                and any(
+                    candidate.vector_score >= self._vector_full_match
+                    for candidate in by_candidates[best_scheme]
+                )
+            )
+            off_topic = not strong_evidence and all(
+                self._lacks_key_term(item, by_candidates[best_scheme])
+                for item in (terms, *alternative_terms)
+            )
+        if off_topic or best_confidence < self._min_confidence:
             return SearchResponse(
                 query=query,
                 normalized_terms=terms,
