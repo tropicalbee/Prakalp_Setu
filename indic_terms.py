@@ -1,6 +1,6 @@
 """Indian-language welfare words mapped to the English word used in scheme texts.
 
-retrieval.py matches keys of three or more characters as word beginnings, so a key must
+search_terms.py matches keys of three or more characters as word beginnings, so a key must
 not start an unrelated common word (for example the Hindi for "old" also starts "increase").
 """
 

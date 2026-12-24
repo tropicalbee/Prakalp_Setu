@@ -373,7 +373,7 @@ def chroma_vector_search(index_path: Path) -> VectorSearch:
 def configure_method(service: SchemeSearchService, method: str) -> SchemeSearchService:
     """Switch off parts of the search so each one's contribution can be measured."""
 
-    from retrieval import SchemeNameIndex
+    from name_index import SchemeNameIndex
 
     if method in {"bm25", "vector"}:
         service._name_index = SchemeNameIndex({})
