@@ -7,13 +7,12 @@ from langchain_core.messages import AIMessage, HumanMessage
 from api_contracts import SupportedLocale
 from conversation_state import SqliteCheckpointSaver, SqliteDatabase
 from eligibility import extract_profile_facts
-from orchestration import (
+from orchestration import BoundedOrchestrator, OrchestrationBudgets
+from prompts import (
     MAX_EVIDENCE_CHARS,
     MAX_EVIDENCE_TEXT_CHARS,
-    BoundedOrchestrator,
-    OrchestrationBudgets,
-    _bounded_evidence_json,
-    _bounded_workflow_json,
+    bounded_evidence_json,
+    bounded_workflow_json,
 )
 from retrieval import RetrievalEvidence, SchemeSearchService, SearchFilters, SearchResponse
 from scheme_ingestion import build_chunks
@@ -106,7 +105,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         self.assertEqual(search.calls, [])
 
     def test_bounded_evidence_remains_valid_json(self) -> None:
-        encoded = _bounded_evidence_json(
+        encoded = bounded_evidence_json(
             [{"scheme_id": "one", "supporting_text": "x" * 50_000}]
         )
 
@@ -116,7 +115,7 @@ class BoundedOrchestratorTests(unittest.TestCase):
         self.assertEqual(len(decoded[0]["supporting_text"]), MAX_EVIDENCE_TEXT_CHARS)
 
     def test_bounded_workflow_payload_remains_valid_json(self) -> None:
-        encoded = _bounded_workflow_json(
+        encoded = bounded_workflow_json(
             {
                 "level": "unknown",
                 "criteria": [

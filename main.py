@@ -5,9 +5,8 @@ import time
 import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
-from functools import partial
 from pathlib import Path
-from typing import Annotated, Sequence
+from typing import Annotated
 
 import anyio
 import httpx
@@ -22,13 +21,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from fastapi.responses import StreamingResponse, JSONResponse
 
-# Database & Tools
-from langchain_chroma import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
-from sentence_transformers import CrossEncoder
-
 # The AI Brain & Agent Framework
-from langchain_groq import ChatGroq
 from conversation_state import (
     ConversationAuthorizationError,
     ConversationBusyError,
@@ -39,13 +32,9 @@ from conversation_state import (
     run_periodically,
 )
 from application_assistance import set_item_completed
+from model_clients import build_model_clients
 from provider_io import (
-    ANSWER_ATTEMPT_SECONDS,
-    ANSWER_FIRST_ATTEMPT_SECONDS,
-    ROUTER_ATTEMPT_SECONDS,
     ProviderIOSettings,
-    chain_models,
-    http_model,
     ProviderInputError,
     SpeechProviderError,
     SpeechTranscriptionClient,
@@ -67,20 +56,7 @@ from api_contracts import (
 )
 from orchestration import BoundedOrchestrator
 from privacy import PrivacySettings, redact_sensitive_text
-from retrieval import (
-    Reranker,
-    SchemeSearchService,
-    VectorCandidate,
-)
-from scheme_ingestion import (
-    build_chunks,
-    embedding_is_multilingual,
-    embedding_options,
-    index_version,
-    load_runtime_index_config,
-    load_schemes,
-    select_runtime_index_path,
-)
+from search_setup import load_scheme_search
 from session_security import (
     SessionAuthenticationError,
     SessionIdentity,
@@ -205,190 +181,21 @@ conversation_store = ConversationStore(
     run_lease_seconds=provider_io_settings.chat_run_timeout_seconds + 30,
 )
 checkpoint_saver = SqliteCheckpointSaver(state_database)
-legacy_index_path = project_root / "scheme_db"
-scheme_records, scheme_validation = load_schemes(project_root / "ultimate_schemes.json")
-dataset_index_version = index_version(
-    scheme_records,
-    scheme_id_aliases=scheme_validation.scheme_id_aliases,
-)
-configured_index_path = select_runtime_index_path(
-    os.getenv("SCHEME_DB_PATH"),
-    project_root=project_root,
-    expected_version=dataset_index_version,
-    legacy_index_path=legacy_index_path,
-)
-index_config = load_runtime_index_config(
-    configured_index_path,
-    legacy_index_path=legacy_index_path,
-)
-embeddings = HuggingFaceEmbeddings(**embedding_options(index_config.embedding_model))
-vectorstore = Chroma(
-    collection_name=index_config.collection_name,
-    persist_directory=str(index_config.index_path),
-    embedding_function=embeddings,
-    create_collection_if_not_exists=False,
-)
-if (
-    index_config.expected_document_count is not None
-    and vectorstore._collection.count() != index_config.expected_document_count
-):
-    raise RuntimeError("scheme index document count does not match its manifest")
-# The legacy index stores no scheme identity, so its hits can never be cited.
-vector_search_enabled = index_config.expected_document_count is not None
-active_index_name = index_config.index_path.name
-logger.info(
-    "Scheme index selected index=%s hybrid=%s",
-    active_index_name,
-    vector_search_enabled,
-)
-if not vector_search_enabled:
-    logger.warning(
-        "Vector search is off: index %s has no manifest. Build %s with rebuild_db.py --build.",
-        active_index_name,
-        dataset_index_version,
-    )
-
-
-def vector_search(query: str, limit: int) -> tuple[VectorCandidate, ...]:
-    matches = vectorstore.similarity_search_with_relevance_scores(query, k=limit)
-    return tuple(
-        VectorCandidate(
-            page_content=document.page_content,
-            metadata=document.metadata,
-            relevance_score=float(score),
-        )
-        for document, score in matches
-    )
-
-
-def load_reranker(model_name: str) -> Reranker | None:
-    """Search keeps working without the reranker, so a missing model only logs a warning."""
-
-    if not model_name:
-        return None
-    try:
-        cross_encoder = CrossEncoder(model_name, local_files_only=True)
-    except Exception:
-        logger.warning("Reranker is off: model %s could not be loaded.", model_name)
-        return None
-
-    def rerank(query: str, passages: Sequence[str]) -> Sequence[float]:
-        return cross_encoder.predict(
-            [(query, passage) for passage in passages],
-            show_progress_bar=False,
-        )
-
-    return rerank
-
-
 reranker_model = os.getenv("RERANKER_MODEL", "").strip()
-reranker = load_reranker(reranker_model)
-search_chunks = build_chunks(
-    scheme_records,
-    scheme_id_aliases=scheme_validation.alias_map,
+search = load_scheme_search(
+    project_root,
+    scheme_db_path=os.getenv("SCHEME_DB_PATH"),
+    reranker_model=reranker_model,
 )
-scheme_search_service = SchemeSearchService(
-    search_chunks,
-    vector_search=vector_search if vector_search_enabled else None,
-    reranker=reranker,
-    multilingual_vectors=embedding_is_multilingual(index_config.embedding_model),
-)
-
-
-def groq_client(model: str, *, max_tokens: int, max_retries: int = 1) -> ChatGroq:
-    # Reasoning models spend tokens on hidden thinking, which counts against rate limits.
-    options = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}
-    return ChatGroq(
-        model=model,
-        temperature=0,
-        max_tokens=max_tokens,
-        timeout=provider_io_settings.model_timeout_seconds,
-        max_retries=max_retries,
-        **options,
-    )
-
-
-def fallback_for(primary: str) -> str | None:
-    fallback = provider_io_settings.groq_fallback_model
-    return fallback if fallback and fallback != primary else None
-
-
-def router_client(model: str, *, max_retries: int = 1):
-    return groq_client(model, max_tokens=ROUTER_MAX_TOKENS, max_retries=max_retries).bind(
-        response_format={"type": "json_object"}
-    )
-
-
-ANSWER_MAX_TOKENS = 900
-ROUTER_MAX_TOKENS = 400
-active_providers = provider_io_settings.active_providers()
-groq_only = active_providers == ("groq",)
-
-
-# Shared by both chains, so one hang does not cost time twice in a turn.
-provider_rests: dict = {}
-
-
-def model_chain(*, router: bool):
-    """The configured providers in order, as one model."""
-
-    entries = []
-    model_ids = {}
-    for provider in active_providers:
-        model, router_model = provider_io_settings.models_for(provider)
-        name = router_model if router else model
-        model_ids[provider] = name
-        if provider != "groq":
-            entries.append((provider, http_model(
-                provider_io_settings, provider, name,
-                max_tokens=ROUTER_MAX_TOKENS if router else ANSWER_MAX_TOKENS,
-                json_mode=router,
-            )))
-            continue
-        fallback = fallback_for(name)
-        # A model with something after it does not retry, so the switch is immediate.
-        retries = 0 if fallback or not groq_only else 1
-        build = router_client if router else partial(groq_client, max_tokens=ANSWER_MAX_TOKENS)
-        entries.append(("groq", build(name, max_retries=retries)))
-        # With Groq alone the orchestrator calls the backup, as it always has.
-        if fallback and not groq_only:
-            entries.append(("groq-fallback", build(fallback, max_retries=0)))
-            model_ids["groq-fallback"] = fallback
-    model_timeout = provider_io_settings.model_timeout_seconds
-    return chain_models(
-        entries,
-        attempt_timeout=(
-            ROUTER_ATTEMPT_SECONDS if router else min(ANSWER_FIRST_ATTEMPT_SECONDS, model_timeout)
-        ),
-        # The router's last attempt has whatever the orchestrator's own limit leaves.
-        last_timeout=None if router else min(ANSWER_ATTEMPT_SECONDS, model_timeout),
-        rests=provider_rests,
-        model_ids=model_ids,
-    )
-
-
-writer_model_name, router_model_name = provider_io_settings.models_for(active_providers[0])
-writer_fallback = router_fallback = None
-if "groq" in active_providers:
-    writer_fallback = fallback_for(provider_io_settings.groq_model)
-    router_fallback = fallback_for(provider_io_settings.groq_router_model)
-
-llm = model_chain(router=False)
-router_llm = model_chain(router=True)
-
-fallback_options: dict[str, object] = {}
-if groq_only and writer_fallback:
-    fallback_options["fallback_model"] = groq_client(writer_fallback, max_tokens=ANSWER_MAX_TOKENS)
-if groq_only and router_fallback:
-    fallback_options["router_fallback_model"] = router_client(router_fallback)
+models = build_model_clients(provider_io_settings)
 
 
 orchestrator = BoundedOrchestrator(
-    llm,
-    scheme_search_service,
+    models.llm,
+    search.service,
     checkpointer=checkpoint_saver,
-    router_model=router_llm,
-    **fallback_options,
+    router_model=models.router_llm,
+    **models.fallback_options,
 )
 
 class ChecklistItemRequest(BaseModel):
@@ -428,13 +235,13 @@ async def health() -> dict[str, object]:
 
     return {
         "status": "ok",
-        "index": active_index_name,
-        "hybrid_search": vector_search_enabled,
-        "reranker": reranker_model if reranker is not None else None,
-        "documents": len(search_chunks),
-        "answer_model": writer_model_name,
-        "router_model": router_model_name,
-        "fallback_model": writer_fallback or router_fallback,
+        "index": search.active_index_name,
+        "hybrid_search": search.vector_search_enabled,
+        "reranker": reranker_model if search.reranker is not None else None,
+        "documents": search.document_count,
+        "answer_model": models.writer_model_name,
+        "router_model": models.router_model_name,
+        "fallback_model": models.writer_fallback or models.router_fallback,
         "providers": provider_io_settings.describe_providers(),
     }
 

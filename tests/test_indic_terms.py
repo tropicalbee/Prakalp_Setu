@@ -4,14 +4,14 @@ import unicodedata
 import unittest
 
 import indic_terms
-import retrieval
+import search_terms
 from indic_terms import INDIC_TERM_ALIASES, LANGUAGES
 
 
 def _hand_written_aliases() -> set[str]:
-    """retrieval's own literal entries, read from source so merging this table in changes nothing."""
+    """search_terms' own literal entries, read from source so merging this table in changes nothing."""
 
-    tree = ast.parse(pathlib.Path(retrieval.__file__).read_text(encoding="utf-8"))
+    tree = ast.parse(pathlib.Path(search_terms.__file__).read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "_DOMAIN_TERM_ALIASES":
             return {
@@ -47,7 +47,7 @@ class IndicTermTableTests(unittest.TestCase):
     def test_values_are_canonical_index_terms(self):
         for value in set(INDIC_TERM_ALIASES.values()):
             with self.subTest(value=value):
-                self.assertEqual(retrieval.index_terms(value), (value,))
+                self.assertEqual(search_terms.index_terms(value), (value,))
 
     def test_every_language_has_enough_words(self):
         for column, language in enumerate(LANGUAGES):
@@ -62,7 +62,7 @@ class IndicTermTableTests(unittest.TestCase):
                 self.assertGreaterEqual(len(key), 3)
                 self.assertEqual(unicodedata.normalize("NFC", key), key)
                 self.assertEqual(unicodedata.normalize("NFKC", key), key)
-                self.assertFalse(retrieval._is_indic_stopword(key))
+                self.assertFalse(search_terms._is_indic_stopword(key))
                 self.assertNotIn(key, existing)
 
     def test_unrelated_words_do_not_start_with_a_key(self):

@@ -16,14 +16,9 @@ from eligibility import (
     normalized_fact_value,
     profile_question,
 )
-from orchestration import (
-    MAX_TRACE_ENTRIES,
-    BoundedOrchestrator,
-    _bounded_evidence_json,
-    _understanding_from_text,
-    unsupported_figures,
-    written_in_locale,
-)
+from grounding import unsupported_figures, written_in_locale
+from orchestration import MAX_TRACE_ENTRIES, BoundedOrchestrator
+from prompts import bounded_evidence_json, understanding_from_text
 from provider_io import ProviderIOSettings
 from retrieval import (
     RetrievalEvidence,
@@ -518,7 +513,7 @@ class ComposerInputTests(unittest.TestCase):
             for scheme in ("first", "second")
             for number in range(6)
         ]
-        kept = [item["scheme_id"] for item in json.loads(_bounded_evidence_json(items))]
+        kept = [item["scheme_id"] for item in json.loads(bounded_evidence_json(items))]
         self.assertEqual(kept.count("first"), kept.count("second"))
         self.assertGreater(kept.count("second"), 0)
 
@@ -533,15 +528,15 @@ class ComposerInputTests(unittest.TestCase):
 
 class QueryUnderstandingTests(unittest.TestCase):
     def test_model_output_is_parsed_and_bounded(self) -> None:
-        understanding = _understanding_from_text(
+        understanding = understanding_from_text(
             '```json\n{"intent":"scheme_explanation","english_query":"PM Kisan","support_topic":"astrology"}\n```'
         )
         self.assertEqual(understanding.intent, "scheme_explanation")
         self.assertIsNone(understanding.support_topic)
 
     def test_invalid_model_output_is_discarded(self) -> None:
-        self.assertIsNone(_understanding_from_text("I cannot do that"))
-        self.assertIsNone(_understanding_from_text('{"intent":"delete_everything"}'))
+        self.assertIsNone(understanding_from_text("I cannot do that"))
+        self.assertIsNone(understanding_from_text('{"intent":"delete_everything"}'))
 
     def test_translated_query_drives_retrieval(self) -> None:
         search = Search(evidence("Farmers receive support.", section="overview"))
@@ -739,7 +734,7 @@ class RouterSafetyTests(unittest.TestCase):
         self.assertEqual(search.calls, [])
 
     def test_prompt_excludes_scores_and_internal_fields(self) -> None:
-        encoded = _bounded_evidence_json(
+        encoded = bounded_evidence_json(
             [{**evidence("Text.").to_dict(), "scores": {"reranker": 0.9}}]
         )
         self.assertNotIn("reranker", encoded)

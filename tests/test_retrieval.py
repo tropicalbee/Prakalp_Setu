@@ -2,7 +2,9 @@ import math
 import unittest
 from unittest import mock
 
+import lexical_index
 import retrieval
+import search_terms
 from retrieval import (
     CONFIDENT_NAME_SCORE,
     RERANK_CANDIDATE_LIMIT,
@@ -599,7 +601,7 @@ class IndianScriptNameTests(unittest.TestCase):
     def test_farmer_stays_the_topic_word(self) -> None:
         self.assertEqual(query_terms("किसान"), ("farmer",))
         self.assertEqual(query_terms("ਕਿਸਾਨ"), ("farmer",))
-        self.assertIsNone(retrieval._latin_name_query("किसानों के लिए योजना"))
+        self.assertIsNone(search_terms.latin_name_query("किसानों के लिए योजना"))
 
     def test_off_topic_indian_sentences_name_no_scheme(self) -> None:
         for message in (
@@ -619,8 +621,8 @@ class IndianScriptNameTests(unittest.TestCase):
                 )
 
     def test_grammar_words_are_ascii_free_so_english_terms_cannot_change(self) -> None:
-        self.assertFalse([word for word in retrieval._INDIC_STOPWORDS if word.isascii()])
-        self.assertFalse([word for word in retrieval._INDIC_SCHEME_WORDS if word.isascii()])
+        self.assertFalse([word for word in search_terms._INDIC_STOPWORDS if word.isascii()])
+        self.assertFalse([word for word in search_terms._INDIC_SCHEME_WORDS if word.isascii()])
 
 
 class IndianLanguageNeedTests(unittest.TestCase):
@@ -685,7 +687,7 @@ class IndianLanguageNeedTests(unittest.TestCase):
 def reference_search(chunks, terms, filters, limit):
     """BM25 as first written: nothing precomputed and a full sort."""
 
-    documents = [retrieval.index_terms(retrieval._lexical_document(chunk)) for chunk in chunks]
+    documents = [retrieval.index_terms(lexical_index._lexical_document(chunk)) for chunk in chunks]
     lengths = [max(len(document), 1) for document in documents]
     average = sum(lengths) / len(lengths)
     scores: dict[int, float] = {}
@@ -699,11 +701,11 @@ def reference_search(chunks, terms, filters, limit):
                 continue
             frequency = documents[i].count(term)
             ratio = lengths[i] / average
-            denominator = frequency + retrieval.BM25_K1 * (
-                1 - retrieval.BM25_B + retrieval.BM25_B * ratio
+            denominator = frequency + lexical_index.BM25_K1 * (
+                1 - lexical_index.BM25_B + lexical_index.BM25_B * ratio
             )
             scores[i] = scores.get(i, 0.0) + idf * (
-                frequency * (retrieval.BM25_K1 + 1) / denominator
+                frequency * (lexical_index.BM25_K1 + 1) / denominator
             )
     ordered = sorted(scores.items(), key=lambda item: (-item[1], chunks[item[0]].document_id))
     return [(chunks[i].document_id, score) for i, score in ordered[:limit]]

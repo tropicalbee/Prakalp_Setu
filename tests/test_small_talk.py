@@ -179,6 +179,18 @@ class ConversationTests(unittest.TestCase):
         self.assertIn("my name is Ravi", [message.content for message in model.calls[-1]])
         self.assertEqual(search.calls, [])
 
+    def test_a_joke_keeps_its_punchline(self) -> None:
+        joke = "Why don't scientists trust atoms? Because they make up everything."
+        for reply, shown in (
+            (f"{joke} Want another?", joke),
+            (joke, joke),
+            ("Shall I tell one? Or a riddle? Or both?", "Shall I tell one?"),
+        ):
+            with self.subTest(reply=reply):
+                say, _ = self.chat(Model(reply))
+
+                self.assertEqual(say("tell me a joke")["response_text"], shown)
+
     def test_an_invented_scheme_fact_is_rejected(self) -> None:
         for invented in (
             "You get Rs. 5,000 under PM Kisan.",
