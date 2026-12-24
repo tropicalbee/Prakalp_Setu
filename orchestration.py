@@ -738,6 +738,18 @@ def _single_question(text: str) -> str:
     return text[:positions[0] + 1] if len(positions) > 1 else text
 
 
+def _trim_chat_questions(text: str, *, before_question: bool) -> str:
+    """Drop a surplus closing question; an earlier one may be a joke's setup."""
+
+    sentences = [part for part in _SENTENCE_BREAK.split(text) if part]
+    asks = [part.rstrip().endswith(tuple(_QUESTION_MARKS)) for part in sentences]
+    if before_question:
+        return " ".join(sentences[:-1]) if asks and asks[-1] else text
+    if sum(asks) < 2 or not asks[-1]:
+        return text
+    return sentences[0] if all(asks) else text[:text.rindex(sentences[-1])].rstrip()
+
+
 def _quoted_sentences(supporting_text: str) -> str:
     """Up to two whole sentences of a passage, never cut inside a sentence or number."""
 
@@ -1618,14 +1630,15 @@ class BoundedOrchestrator:
                         trace=_trace(state, "converse", "rerouted_to_search"),
                     )
         source = "model" if text else "fixed"
-        text = _single_question(text or small_talk.reply(kind, locale))
+        text = text or small_talk.reply(kind, locale)
         question = None
         if kind != "crisis" and state.get("missing_fact"):
             question = profile_question(locale, state["missing_fact"])
         elif kind != "crisis" and state.get("awaiting_support_need"):
             question = _SUPPORT_NEED_QUESTIONS[locale]
+        text = _trim_chat_questions(text, before_question=bool(question))
         if question:
-            text = " ".join(filter(None, (small_talk.without_question(text), question)))
+            text = " ".join(filter(None, (text, question)))
         return OrchestrationState(
             messages=[AIMessage(content=text, id=f"assistant:{state['request_id']}")],
             response_text=text,

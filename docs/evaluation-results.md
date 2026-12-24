@@ -200,9 +200,29 @@ The wide questions use each scheme's name as written in the dataset, and runs 7-
 
 Raw results: [run 7](evaluation/end-to-end-run-7-fake-limited.json), [run 7-2](evaluation/end-to-end-run-7-fake-limited-2.json), [run 7-3](evaluation/end-to-end-run-7-fake-limited-3.json).
 
+### Real models in a chain, 2026-12-24
+
+Run 8 is the first with NVIDIA, Gemini and Groq tried in that order. It asked the 17 original questions and ran the three intake conversations. The models were `nemotron-3.5-super-vl-120b-a12b`, `gemini-3.5-flash-lite` and `gpt-oss-120b`.
+
+| Measure | Run 8 |
+| --- | ---: |
+| Answered, with a written summary | 17/17 |
+| Right scheme first | 14/14 |
+| Figures right | 11/11 |
+| Right language | 17/17 |
+| Intake finished | 2/3 |
+| At most one question per reply | 29/29 |
+| Median and slowest answer | 2.9 s and 8.7 s |
+
+The scorer shows 0 of 3 off-topic questions refused, because the app now chats about ordinary things on purpose. It answered the poem and the capital of France, and it declined to reveal its instructions. None of these replies named a scheme.
+
+Gemini answered 15 calls, Groq 14 and NVIDIA 8 before it timed out. In an earlier conversation test NVIDIA gave no answers at all, so treat it as unreliable for now. Its older `gpt-oss-120b` model has been retired.
+
+Raw result: [run 8](evaluation/end-to-end-run-8-real-chain.json).
+
 ## Automated checks on the final code
 
-On 2026-12-24 the backend had 305 tests passing and the frontend 24, with lint and build clean. The browser tests passed 15 of 15 interface checks and 5 of 5 recovery checks. The table below is from October.
+On 2026-12-24 the backend had 337 tests passing and the frontend 24, with lint and build clean. The browser tests passed 15 of 15 interface checks and 5 of 5 recovery checks. The table below is from October.
 
 | Check | Before the audit | Now |
 | --- | --- | --- |
