@@ -529,6 +529,10 @@ def _romanized(term: str) -> str:
 _KISAN_AS_FARMER = tuple(normalized_text(word) for word in ("किसान", "ਕਿਸਾਨ"))
 
 
+# Scheme names spell these "Krishak", though in a topic search they mean farmer.
+_KRISHAK = tuple(normalized_text(word) for word in ("कृषक", "কৃষক"))
+
+
 def latin_name_query(query: str) -> str | None:
     """The query as a scheme name would spell it, or None if nothing changes."""
 
@@ -541,6 +545,8 @@ def latin_name_query(query: str) -> str | None:
         word.startswith(_KISAN_AS_FARMER) for word in unicode_terms(query)
     ):
         latin = ["kisan" if term == "farmer" else term for term in latin]
+    elif latin != list(terms) and any(word.startswith(_KRISHAK) for word in unicode_terms(query)):
+        latin = ["krishak" if term == "farmer" else term for term in latin]
     if latin == list(terms):
         return None
     return " ".join(latin)

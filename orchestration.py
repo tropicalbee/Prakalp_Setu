@@ -14,8 +14,10 @@ from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemM
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.types import StreamWriter
 
-from api_contracts import LOCALE_NAMES, SupportedLocale, locale_instruction
+from agent import run_agent
+from api_contracts import LOCALE_NAMES, SupportedLocale, locale_instruction, localized_status
 from application_assistance import (
     is_progress_message,
     prepare_application_assistance,
@@ -87,8 +89,11 @@ from message_rules import (
     recent_human_query,
     message_text,
     answers_pending_fact,
+    restricted_to_other_group,
+    ASKS_SOMETHING,
 )
 from retrieval import SchemeSearchService, SearchFilters, SearchResponse, query_terms
+from provider_io import WithTools
 import small_talk
 
 
@@ -158,6 +163,8 @@ class OrchestrationState(TypedDict, total=False):
     chat_kind: str | None
     chat_rerouted: bool
     interrupted_intent: Intent | None
+    use_agent: bool
+    comparison: dict[str, object] | None
     declined_facts: list[str]
     steps_remaining: int
     tool_calls_remaining: int
@@ -400,6 +407,7 @@ class BoundedOrchestrator:
         router_model: ChatModel | None = None,
         fallback_model: ChatModel | None = None,
         router_fallback_model: ChatModel | None = None,
+        agent_enabled: bool = True,
     ) -> None:
         self._model = model
         self._router_model = router_model
@@ -407,6 +415,7 @@ class BoundedOrchestrator:
         self._router_fallback_model = router_fallback_model
         self._skip_until: dict[str, float] = {}
         self._search_service = search_service
+        self._agent_enabled = agent_enabled
         self._budgets = budgets
         self.graph = self._build_graph(checkpointer)
 
@@ -434,6 +443,8 @@ class BoundedOrchestrator:
             response_complete=False,
             chat_kind=None,
             chat_rerouted=False,
+            use_agent=False,
+            comparison=None,
             trace=[],
         )
 
@@ -449,6 +460,12 @@ class BoundedOrchestrator:
         if len(message) > MAX_RETRIEVAL_QUERY_CHARS:
             parts = [part for part in SENTENCE_BREAK.split(message) if part]
         return any(match_name(part[:MAX_RETRIEVAL_QUERY_CHARS]) for part in parts)
+
+    def _compares_named_schemes(self, message: str) -> bool:
+        named = getattr(self._search_service, "named_schemes", None)
+        if not named or not ASKS_SOMETHING.search(message):
+            return False
+        return len(named(message[:MAX_RETRIEVAL_QUERY_CHARS])) > 1
 
     def _asks_broadly(self, message: str) -> bool:
         english = BROAD_DISCOVERY.search(message)
@@ -488,6 +505,8 @@ class BoundedOrchestrator:
         """The record's own warnings for an answer about one scheme; never sent to the model."""
 
         evidence = state.get("evidence")
+        if state.get("comparison"):
+            return None
         if state.get("intent") not in SINGLE_SCHEME_INTENTS or not evidence:
             return None
         return build_before_you_apply(
@@ -581,14 +600,28 @@ class BoundedOrchestrator:
         builder.add_node("compose", self._compose)
         builder.add_node("fallback", self._fallback)
         builder.add_node("converse", self._converse)
+        builder.add_node("agent", self._agent)
         builder.add_conditional_edges(
             "converse", self._after_converse, {"retrieve": "retrieve", "finish": END},
         )
         builder.add_edge(START, "route")
         builder.add_conditional_edges(
-            "route",
-            self._after_route,
+            "agent",
+            self._after_agent,
             {
+                "finish": END,
+                "ask": "ask",
+                "retrieve": "retrieve",
+                "application": "application",
+                "converse": "converse",
+                "fallback": "fallback",
+            },
+        )
+        builder.add_conditional_edges(
+            "route",
+            lambda state: "agent" if state.get("use_agent") else self._after_route(state),
+            {
+                "agent": "agent",
                 "ask": "ask",
                 "retrieve": "retrieve",
                 "application": "application",
@@ -801,6 +834,14 @@ class BoundedOrchestrator:
             next_question=None,
             rewritten_query=understanding.english_query or None if understanding else None,
             fact_answered=answers_fact or skipped,
+            use_agent=bool(
+                self._agent_enabled
+                and not (answers_fact or skipped or short_reply or answers_need or application_resume)
+                and (
+                    (understanding is not None and understanding.complex)
+                    or self._compares_named_schemes(latest_message)
+                )
+            ),
             steps_remaining=remaining,
             budget_exhausted=False,
             trace=_trace(
@@ -889,6 +930,57 @@ class BoundedOrchestrator:
             return "ask"
         return "retrieve"
 
+    async def _agent(self, state: OrchestrationState, writer: StreamWriter) -> OrchestrationState:
+        """Let the model read several schemes; any failure leaves the turn to the fixed path."""
+
+        locale = SupportedLocale(state.get("locale", SupportedLocale.ENGLISH.value))
+
+        async def invoke(messages: Sequence[AnyMessage], tools: list[dict[str, object]]) -> AnyMessage:
+            return await self._invoke(
+                "answer",
+                WithTools(self._model, tools),
+                WithTools(self._fallback_model, tools) if self._fallback_model else None,
+                messages,
+            )
+
+        answer = await run_agent(
+            invoke,
+            self._search_service,
+            messages=state.get("messages", []),
+            profile_facts=state.get("profile_facts", []),
+            declined_facts=state.get("declined_facts", []),
+            locale=locale,
+            run_id=state.get("run_id", "unknown"),
+            emit=writer,
+        )
+        if answer is None:
+            # The same words the run opened with, so the person sees nothing unusual.
+            writer({"message": localized_status(locale)})
+            return OrchestrationState(use_agent=False, trace=_trace(state, "agent", "fell_back"))
+        return OrchestrationState(
+            messages=[AIMessage(content=answer.text, id=f"assistant:{state['request_id']}")],
+            response_text=answer.text,
+            response_complete=True,
+            # One of the single-scheme results would contradict or repeat the comparison.
+            intent="scheme_explanation",
+            comparison=answer.comparison,
+            evidence=answer.evidence,
+            eligibility_assessment={},
+            profile_facts=answer.profile_facts,
+            missing_fact=answer.missing_fact,
+            missing_expected=answer.missing_expected,
+            next_question=None,
+            awaiting_support_need=False,
+            pending_follow_up=None,
+            discovery_active=False,
+            active_query=answer.query,
+            retrieval_query=answer.query,
+            trace=_trace(state, "agent", "answered", tool_runs=answer.tool_runs),
+        )
+
+    def _after_agent(self, state: OrchestrationState) -> str:
+        return "finish" if state.get("response_complete") else self._after_route(state)
+
     def _states_scheme_fact(self, reply: str) -> bool:
         if SCHEME_CLAIM.search(reply) or NAMED_SCHEME_MARK.search(reply):
             return True
@@ -971,7 +1063,7 @@ class BoundedOrchestrator:
     def _after_converse(state: OrchestrationState) -> str:
         return "retrieve" if state.get("chat_rerouted") else "finish"
 
-    async def _retrieve(self, state: OrchestrationState) -> OrchestrationState:
+    async def _retrieve(self, state: OrchestrationState, writer: StreamWriter) -> OrchestrationState:
         remaining, exhausted = _consume_step(state)
         tool_calls_remaining = state.get(
             "tool_calls_remaining",
@@ -987,6 +1079,8 @@ class BoundedOrchestrator:
                 trace=_trace(state, "retrieve", "budget_exhausted"),
             )
 
+        locale = SupportedLocale(state.get("locale", SupportedLocale.ENGLISH.value))
+        writer({"stage": "searching", "message": localized_status(locale, "searching")})
         latest_message = latest_human_message(state.get("messages", []))
         known = {
             fact.get("key"): fact.get("value")
@@ -1116,7 +1210,10 @@ class BoundedOrchestrator:
                 assess_eligibility(bundle, facts, locale=locale, declined_facts=declined),
                 bundle,
             ))
-        assessed.sort(key=lambda entry: assessment_rank(entry[0]))
+        other_group = self._other_group_schemes(state, assessed) if (
+            state.get("intent") == "scheme_discovery"
+        ) else set()
+        assessed.sort(key=lambda entry: (entry[0].scheme_id in other_group, assessment_rank(entry[0])))
         assessment, _ = assessed[0]
         viable = [entry for entry in assessed if entry[0].level != "unlikely"]
         presented = (viable or assessed[:1])[:MAX_PRESENTED_SCHEMES]
@@ -1147,6 +1244,35 @@ class BoundedOrchestrator:
                 question_selected=assessment.next_question is not None,
             ),
         )
+
+    def _other_group_schemes(
+        self,
+        state: OrchestrationState,
+        assessed: Sequence[tuple[EligibilityAssessment, list[dict[str, object]]]],
+    ) -> set[str | None]:
+        """Schemes for one group the person never mentioned; they are listed after the open ones."""
+
+        messages = state.get("messages", [])
+        said = " ".join((
+            *(message_text(item) for item in messages if getattr(item, "type", None) == "human"),
+            str(state.get("discovery_query", "")),
+        ))
+        match_name = getattr(self._search_service, "scheme_name_match", None)
+        latest = latest_human_message(messages)[:MAX_RETRIEVAL_QUERY_CHARS]
+        named = match_name(latest) if match_name else None
+        return {
+            assessment.scheme_id
+            for assessment, bundle in assessed
+            if (named is None or assessment.scheme_id != named.scheme_id)
+            and restricted_to_other_group(
+                assessment.scheme_name or "",
+                "\n".join(
+                    str(item.get("supporting_text", ""))
+                    for item in bundle if item.get("section") == "eligibility"
+                ),
+                said,
+            )
+        }
 
     @staticmethod
     def _after_assess(state: OrchestrationState) -> str:

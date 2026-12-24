@@ -285,10 +285,10 @@ class ModelChainTests(unittest.IsolatedAsyncioTestCase):
                 answer = ModelChain([("nvidia", answer_first), ("groq", FakeModel("a"))], **options)
 
                 await router.ainvoke([])
-                now[0] = 119
+                now[0] = 29
                 self.assertEqual((await answer.ainvoke([])).content, "a")
                 self.assertEqual(answer_first.calls, 0)
-                now[0] = 120
+                now[0] = 30
                 self.assertEqual((await answer.ainvoke([])).content, "back")
 
     async def test_a_missing_model_rests_by_model_name_and_refusals_by_provider(self) -> None:
@@ -324,7 +324,7 @@ class ModelChainTests(unittest.IsolatedAsyncioTestCase):
     async def test_refused_and_limited_providers_are_skipped_for_a_bounded_time(self) -> None:
         cases = (
             (429, "30", 30), (429, None, 60), (429, "9999", 600),
-            (401, None, 600), (403, None, 600), (404, "1", 600), (410, None, 600), (500, "30", 0),
+            (401, None, 600), (403, None, 600), (404, "1", 600), (410, None, 600), (500, "600", 30), (503, None, 30),
         )
         for status, retry_after, skipped_for in cases:
             with self.subTest(status=status, retry_after=retry_after):
@@ -340,6 +340,22 @@ class ModelChainTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(first.calls, 1)
                 now[0] = skipped_for
                 self.assertEqual((await chain.ainvoke([])).content, "back")
+
+    async def test_providers_resting_after_a_passing_fault_are_the_last_resort(self) -> None:
+        timeout = ModelProviderError("nvidia", "timeout", unreachable=True)
+        for rest_error, rescued in ((timeout, True), (failure(503), True), (failure(429), False), (failure(401), False)):
+            with self.subTest(error=str(rest_error), status=rest_error.status_code):
+                resting = FakeModel("rescued")
+                chain = ModelChain(
+                    [("nvidia", resting), ("groq", FakeModel(failure(429)))],
+                    rests={("nvidia", None): (90.0, rest_error)}, clock=lambda: 0.0,
+                )
+                if rescued:
+                    self.assertEqual((await chain.ainvoke([])).content, "rescued")
+                else:
+                    with self.assertRaises(ModelProviderError):
+                        await chain.ainvoke([])
+                self.assertEqual(resting.calls, int(rescued))
 
     async def test_the_last_error_is_raised_when_every_provider_fails(self) -> None:
         last = failure(429, "120")

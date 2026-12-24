@@ -34,6 +34,7 @@ def _routed(intent: str, query: str = "", topic: str | None = None, value: objec
 
 
 SCRIPTED = {
+    "compare the two scholarships": {**_routed("scheme_explanation", "scholarships"), "complex": True},
     "which schemes am i eligible for?": _routed("scheme_discovery", "government schemes"),
     "which scholarships am i eligible for?": _routed("scheme_discovery", "scholarships", "education"),
     "west bengal": _routed("scheme_discovery", "government schemes", value="West Bengal"),
@@ -58,16 +59,44 @@ def writer_reply(messages: list[dict[str, str]]) -> str:
     return sentence.format(scheme=json.loads(name.group(1)) if name else "this scheme")
 
 
+def agent_message(messages: list[dict[str, object]]) -> dict[str, object]:
+    """One agent turn: search, read two schemes, check both, then answer."""
+
+    results = [json.loads(item["content"]) for item in messages if item.get("role") == "tool"]
+    if not results:
+        calls = [("search_schemes", {"query": "scholarship"})]
+    else:
+        schemes = results[0]["schemes"][:2]
+        step = "read_scheme" if len(results) == 1 else "check_eligibility"
+        calls = [(step, {"scheme_id": item["scheme_id"]}) for item in schemes]
+        if len(results) >= 1 + 2 * len(schemes):
+            language = re.search(r"only in ([A-Za-z]+)\.", str(messages[0]["content"]))
+            sentence = SENTENCES.get(language.group(1) if language else "", SENTENCES["English"])
+            return {"role": "assistant", "content": sentence.format(scheme=schemes[0]["name"])}
+    return {"role": "assistant", "content": None, "tool_calls": [
+        {"id": f"call_{len(results)}_{index}", "type": "function",
+         "function": {"name": name, "arguments": json.dumps(arguments)}}
+        for index, (name, arguments) in enumerate(calls)
+    ]}
+
+
 def completion(body: dict[str, object]) -> dict[str, object]:
     messages = list(body["messages"])
     routing = (body.get("response_format") or {}).get("type") == "json_object"
-    content = router_reply(messages[-1]["content"]) if routing else writer_reply(messages)
+    if body.get("tools"):
+        message = agent_message(messages)
+    else:
+        content = router_reply(messages[-1]["content"]) if routing else writer_reply(messages)
+        message = {"role": "assistant", "content": content}
     return {
         "id": "chatcmpl-fake",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": body.get("model", "fake"),
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "choices": [{
+            "index": 0, "message": message,
+            "finish_reason": "tool_calls" if message.get("tool_calls") else "stop",
+        }],
         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
     }
 

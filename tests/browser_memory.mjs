@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { translations } from '../frontend/src/i18n.js';
 
 // Playwright uses an isolated profile and database for each run. The model is a local fake
 // and the other providers get unusable settings, so nothing real is contacted.
@@ -100,6 +101,24 @@ const send = async (message, turnCount) => {
 
 const reference = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('prakalp-setu.session.v1')).conversationId);
 
+// The fake model drives the real agent: one search, then two schemes read and checked.
+const verifyAgentTurn = async (turn) => {
+  const en = translations.English;
+  await send('compare the two scholarships', turn);
+  const reply = () => page.locator('[data-message-role="bot"]').last();
+  const schemes = () => reply().locator('ul > li').filter({ has: page.locator('h3') });
+  const summary = reply().getByRole('button', { name: new RegExp(en.checkedSteps.replace('{count}', '\\d+')) });
+  assert.ok(Number((await summary.innerText()).match(/\d+/)[0]) >= 5, 'The agent showed too few steps.');
+  assert.equal(await schemes().count(), 2);
+  const names = await schemes().locator('h3').allInnerTexts();
+  await schemes().getByRole('button', { name: en.beforeYouApply, exact: true }).first().click();
+  await reply().getByText(en.recordQuotes, { exact: true }).waitFor();
+  await page.reload();
+  await ready(turn);
+  assert.deepEqual(await schemes().locator('h3').allInnerTexts(), names);
+  console.log('PASS: the agent shows its steps and two schemes, and they survive a refresh');
+};
+
 const verifyApiMemory = async () => {
   const create = await fetch(`${api}/sessions/anonymous`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
@@ -191,7 +210,10 @@ try {
   await page.goto(ui);
   console.log('PASS: Playwright opened the local application');
   await ready(0);
-  await page.getByTitle('Mute Bot Voice', { exact: true }).click();
+  // Replies are read aloud only when a visitor turns that on.
+  await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  assert.equal(await page.getByRole('menuitemcheckbox', { name: 'Read replies aloud', exact: true }).isChecked(), false);
+  await page.keyboard.press('Escape');
 
   assert.match(await send('Which schemes am I eligible for?', 1), /state or union territory/i);
   assert.match(await send('West Bengal', 2), /what kind of help/i);
@@ -211,6 +233,8 @@ try {
   const answer = await send('21', 4);
   assert.doesNotMatch(answer, /which state|what kind of help|what is your age|only with government welfare|could not complete|could not reach|the request failed/i);
   console.log('PASS: backend restart restores agent state and accepts the pending age answer');
+
+  await verifyAgentTurn(5);
 
   const resumeCookie = (await browserContext.cookies(`${api}/sessions/${originalReference}/resume`))
     .find((cookie) => cookie.name === 'prakalp_resume');

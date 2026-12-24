@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -32,7 +33,8 @@ ANSWER_FIRST_ATTEMPT_SECONDS = 8.0
 ANSWER_ATTEMPT_SECONDS = 25.0
 DEFAULT_SKIP_SECONDS = 60.0
 MAX_SKIP_SECONDS = 600.0
-UNREACHABLE_SKIP_SECONDS = 120.0
+# A slow reply or a server fault usually passes quickly.
+TRANSIENT_SKIP_SECONDS = 30.0
 MIN_SPEECH_TIMEOUT_SECONDS = 1.0
 MAX_SPEECH_TIMEOUT_SECONDS = 120.0
 SARVAM_SPEECH_TO_TEXT_URL = "https://api.sarvam.ai/speech-to-text"
@@ -252,7 +254,75 @@ class ModelProviderError(RuntimeError):
         )
 
 
-_MESSAGE_ROLES = {"system": "system", "human": "user", "ai": "assistant"}
+_MESSAGE_ROLES = {"system": "system", "human": "user", "ai": "assistant", "tool": "tool"}
+# Gemini rejects a replayed tool call without its signature; this value stands in for another provider's.
+_NO_SIGNATURE = {"google": {"thought_signature": "skip_thought_signature_validator"}}
+
+
+def _wire_message(message: Any, provider: str) -> dict[str, object]:
+    wire: dict[str, object] = {"role": _MESSAGE_ROLES[message.type], "content": message.content}
+    if message.type == "tool":
+        wire["tool_call_id"] = message.tool_call_id
+    calls = getattr(message, "tool_calls", None)
+    if not calls:
+        return wire
+    signatures = message.additional_kwargs.get("extra_content", {}) if provider == "gemini" else {}
+    wire["content"] = message.content or None
+    wire["tool_calls"] = [
+        {
+            "id": call["id"],
+            "type": "function",
+            "function": {"name": call["name"], "arguments": json.dumps(call["args"], ensure_ascii=False)},
+            **({"extra_content": signatures.get(call["id"], _NO_SIGNATURE)} if provider == "gemini" else {}),
+        }
+        for call in calls
+    ]
+    return wire
+
+
+def _reply_message(message: Mapping[str, Any]) -> AIMessage:
+    """A chat completions reply with its tool calls; arguments that are not an object stay invalid."""
+
+    calls, invalid, signatures = [], [], {}
+    for position, call in enumerate(message.get("tool_calls") or ()):
+        call_id = str(call.get("id") or f"call_{position}")
+        name, raw = str(call["function"]["name"]), call["function"].get("arguments")
+        if "extra_content" in call:
+            signatures[call_id] = call["extra_content"]
+        try:
+            arguments = json.loads(raw)
+        except (ValueError, TypeError):
+            arguments = None
+        if isinstance(arguments, dict):
+            calls.append({"name": name, "args": arguments, "id": call_id})
+        else:
+            invalid.append({"name": name, "args": str(raw), "id": call_id, "error": "invalid arguments"})
+    return AIMessage(
+        content=message.get("content") or "",
+        tool_calls=calls,
+        invalid_tool_calls=invalid,
+        additional_kwargs={"extra_content": signatures} if signatures else {},
+    )
+
+
+async def ainvoke_with_tools(model: Any, messages: Sequence[Any], tools: Sequence[object] | None) -> Any:
+    if not tools:
+        return await model.ainvoke(messages)
+    # LangChain clients such as ChatGroq bind tools; the models here take them per call.
+    if hasattr(model, "bind_tools"):
+        return await model.bind_tools(list(tools)).ainvoke(messages)
+    return await model.ainvoke(messages, tools=tools)
+
+
+class WithTools:
+    """A model with the tools of one call, for code that only knows ainvoke(messages)."""
+
+    def __init__(self, model: Any, tools: Sequence[object]) -> None:
+        self._model = model
+        self._tools = tools
+
+    async def ainvoke(self, messages: Sequence[Any]) -> Any:
+        return await ainvoke_with_tools(self._model, messages, self._tools)
 
 
 class OpenAICompatibleModel:
@@ -282,15 +352,15 @@ class OpenAICompatibleModel:
         if json_mode:
             self._options["response_format"] = {"type": "json_object"}
 
-    async def ainvoke(self, messages: Sequence[Any]) -> AIMessage:
+    async def ainvoke(
+        self, messages: Sequence[Any], *, tools: Sequence[object] | None = None,
+    ) -> AIMessage:
         if self._http_client is None:
             self._http_client = httpx.AsyncClient(follow_redirects=False)
         payload = {
             **self._options,
-            "messages": [
-                {"role": _MESSAGE_ROLES[message.type], "content": message.content}
-                for message in messages
-            ],
+            "messages": [_wire_message(message, self._provider) for message in messages],
+            **({"tools": list(tools)} if tools else {}),
         }
         try:
             response = await self._http_client.post(
@@ -313,8 +383,11 @@ class OpenAICompatibleModel:
                 retry_after=response.headers.get("retry-after"),
             )
         try:
-            content = response.json()["choices"][0]["message"]["content"]
-        except (ValueError, KeyError, IndexError, TypeError):
+            message = response.json()["choices"][0]["message"]
+            if tools and message.get("tool_calls"):
+                return _reply_message(message)
+            content = message["content"]
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise ModelProviderError(self._provider, "invalid response") from None
         if not isinstance(content, str) or not content.strip():
             raise ModelProviderError(self._provider, "empty response")
@@ -349,9 +422,14 @@ def _is_unreachable(error: Exception) -> bool:
     )
 
 
+def _is_transient(error: Exception) -> bool:
+    status = getattr(error, "status_code", None)
+    return _is_unreachable(error) or (isinstance(status, int) and status >= 500)
+
+
 def _skip_seconds(error: Exception) -> float:
-    if _is_unreachable(error):
-        return UNREACHABLE_SKIP_SECONDS
+    if _is_transient(error):
+        return TRANSIENT_SKIP_SECONDS
     status = getattr(error, "status_code", None)
     if status in {401, 403, 404, 410}:
         return MAX_SKIP_SECONDS
@@ -397,19 +475,29 @@ class ModelChain:
             key=lambda rest: rest[0],
         )
 
-    async def ainvoke(self, messages: Sequence[Any]) -> Any:
+    async def ainvoke(
+        self, messages: Sequence[Any], *, tools: Sequence[object] | None = None,
+    ) -> Any:
         now = self._clock()
         usable = [entry for entry in self._entries if self._resting(entry[0])[0] <= now]
         # With everyone resting, the one due back first is still better than no answer.
         usable = usable or [min(self._entries, key=lambda entry: self._resting(entry[0])[0])]
+        # Once those fail, a provider resting after a passing fault is better than no answer.
+        retries = [
+            entry for entry in self._entries
+            if entry not in usable and _is_transient(self._resting(entry[0])[1])
+        ]
         failure: Exception | None = None
-        for position, (name, model) in enumerate(usable):
-            limit = self._attempt_timeout if position < len(usable) - 1 else self._last_timeout
+        for position, (name, model) in enumerate((*usable, *retries)):
+            # Retries get the short limit, so a turn takes no longer than with nobody resting.
+            limit = self._last_timeout if position == len(usable) - 1 else self._attempt_timeout
             try:
                 with anyio.fail_after(limit):
-                    response = await model.ainvoke(messages)
+                    response = await ainvoke_with_tools(model, messages, tools)
                 content = response.content
-                if not (content.strip() if isinstance(content, str) else content):
+                if not (content.strip() if isinstance(content, str) else content) and not (
+                    getattr(response, "tool_calls", None) or getattr(response, "invalid_tool_calls", None)
+                ):
                     raise ModelProviderError(name, "empty response")
             except Exception as error:
                 failure = error
