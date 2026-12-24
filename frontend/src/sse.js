@@ -1,5 +1,5 @@
 const emptyResult = () => ({
-  text: '', sources: [], eligibility: null, application: null, beforeYouApply: null, redacted: false, error: null,
+  text: '', sources: [], eligibility: null, application: null, beforeYouApply: null, comparison: null, redacted: false, error: null,
 });
 
 const mergeEvent = (current, eventName, payload) => {
@@ -15,6 +15,7 @@ const mergeEvent = (current, eventName, payload) => {
       eligibility: payload.eligibility ?? current.eligibility,
       application: payload.application ?? current.application,
       beforeYouApply: payload.before_you_apply ?? current.beforeYouApply,
+      comparison: payload.comparison ?? current.comparison,
       redacted: Array.isArray(payload.redacted_categories) && payload.redacted_categories.length > 0,
     };
   }

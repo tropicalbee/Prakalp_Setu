@@ -1,18 +1,27 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, Mic, Square, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { fillTemplate } from '../i18n.js';
-
-const HourglassIcon = ({ className = 'w-4 h-4' }) => (
-  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640" className={className} fill="currentColor" aria-hidden="true">
-    <path d="M160 64C142.3 64 128 78.3 128 96C128 113.7 142.3 128 160 128L160 139C160 181.4 176.9 222.1 206.9 252.1L274.8 320L206.9 387.9C176.9 417.9 160 458.6 160 501L160 512C142.3 512 128 526.3 128 544C128 561.7 142.3 576 160 576L480 576C497.7 576 512 561.7 512 544C512 526.3 497.7 512 480 512L480 501C480 458.6 463.1 417.9 433.1 387.9L365.2 320L433.1 252.1C463.1 222.1 480 181.4 480 139L480 128C497.7 128 512 113.7 512 96C512 78.3 497.7 64 480 64L160 64zM416 501L416 512L224 512L224 501C224 475.5 234.1 451.1 252.1 433.1L320 365.2L387.9 433.1C405.9 451.1 416 475.5 416 501z"/>
-  </svg>
-);
 
 export default function Composer({
   t, value, placeholder, notice, cooldown, hasSession, isBusy, isRecording,
   onChange, onSend, onStartRecording, onStopRecording, onDiscardRecording,
 }) {
   const textareaRef = useRef(null);
+  // A textarea matches :focus-visible however it was focused, so the keyboard is tracked here.
+  const tabbingRef = useRef(false);
+  const [keyboardFocus, setKeyboardFocus] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event) => { if (event.key === 'Tab') tabbingRef.current = true; };
+    const onPointer = () => { tabbingRef.current = false; setKeyboardFocus(false); };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer, true);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
@@ -36,50 +45,24 @@ export default function Composer({
   };
 
   return (
-    <div className="shrink-0 bg-white px-3 pb-3 pt-2 sm:px-6 sm:pb-5">
-      <div className="relative mx-auto w-full max-w-3xl">
-
-        {/* Cooldown badge */}
+    <div className="shrink-0 bg-background px-4 pt-2 pb-3 sm:px-6">
+      <div className="mx-auto w-full max-w-2xl">
         {cooldown > 0 && (
-          <div role="status" className="mb-2 flex items-center justify-center gap-2 rounded-full border border-red-200 bg-red-100 px-4 py-1.5 text-sm font-medium text-red-700 shadow-sm">
-            <HourglassIcon className="h-3.5 w-3.5 animate-[spin_3s_linear_infinite]" />
-            {fillTemplate(t.cooldownBadge, { seconds: cooldown })}
-          </div>
+          <p role="status" className="mb-2 text-sm text-warning">{fillTemplate(t.cooldownBadge, { seconds: cooldown })}</p>
         )}
+        {notice && <p role="status" className="mb-2 text-sm text-warning">{notice}</p>}
 
-        {notice && (
-          <p role="status" className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">{notice}</p>
-        )}
-
-        <div className={`relative flex w-full items-end overflow-hidden rounded-3xl border transition-all duration-300 ${cooldown > 0 ? 'border-red-300 bg-red-50' : 'border-gray-200 bg-gray-50 focus-within:border-blue-500 focus-within:bg-white focus-within:shadow-sm'}`}>
-
+        <div className={`flex w-full items-end gap-1 rounded-2xl border bg-background p-1.5 ${keyboardFocus ? 'border-ring ring-2 ring-ring' : 'has-[textarea:focus]:border-muted-foreground/40'}`}>
           {isRecording ? (
-            <div className="flex h-[56px] w-full items-center justify-between bg-red-50 px-5">
-              <div className="flex min-w-0 items-center gap-3">
-                <div className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500" />
-                <span className="truncate text-sm font-medium text-red-700">{t.listening}</span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={onDiscardRecording}
-                  aria-label={t.discardRecording}
-                  title={t.discardRecording}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg text-gray-600 transition-colors hover:bg-red-100"
-                >
-                  <Trash2 className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onStopRecording}
-                  aria-label={t.stopRecording}
-                  title={t.stopRecording}
-                  className="flex h-10 w-10 items-center justify-center rounded-lg text-red-600 transition-colors hover:bg-red-100"
-                >
-                  <Square className="h-5 w-5 fill-current" strokeWidth={2} aria-hidden="true" />
-                </button>
-              </div>
-            </div>
+            <>
+              <span className="min-h-11 min-w-0 flex-1 px-3 py-2">{t.listening}</span>
+              <Button variant="ghost" size="icon" onClick={onDiscardRecording} aria-label={t.discardRecording} title={t.discardRecording} className="size-11 rounded-xl">
+                <Trash2 className="size-5" aria-hidden="true" />
+              </Button>
+              <Button size="icon" onClick={onStopRecording} aria-label={t.stopRecording} title={t.stopRecording} className="size-11 rounded-xl bg-foreground hover:bg-foreground/80">
+                <Square className="size-4 fill-current" aria-hidden="true" />
+              </Button>
+            </>
           ) : (
             <>
               <textarea
@@ -87,40 +70,41 @@ export default function Composer({
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 onKeyDown={handleKeyDown}
+                onFocus={() => setKeyboardFocus(tabbingRef.current)}
+                onBlur={() => setKeyboardFocus(false)}
                 readOnly={cooldown > 0 || !hasSession}
                 aria-label={t.messageLabel}
                 placeholder={placeholder}
                 enterKeyHint="send"
                 maxLength={4000}
                 rows={1}
-                className={`max-h-[200px] min-h-[56px] w-full resize-none border-none bg-transparent py-4 pl-5 pr-[100px] text-[16px] outline-none focus:ring-0 ${cooldown > 0 ? 'cursor-not-allowed text-red-700 placeholder:text-red-500' : 'placeholder:text-gray-500'} placeholder:truncate`}
+                className="max-h-[200px] min-h-11 min-w-0 flex-1 resize-none bg-transparent px-3 py-2 placeholder:truncate placeholder:text-muted-foreground"
               />
-              <div className="absolute bottom-1.5 right-2 flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={onStartRecording}
-                  aria-label={t.startRecording}
-                  title={t.startRecording}
-                  disabled={cooldown > 0 || !hasSession || isBusy}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-800 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Mic className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-label={t.send}
-                  onClick={onSend}
-                  disabled={!value.trim() || cooldown > 0 || !hasSession || isBusy}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black text-white transition-colors hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-500"
-                >
-                  <ArrowUp className="h-5 w-5" strokeWidth={2.5} aria-hidden="true" />
-                </button>
-              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={onStartRecording}
+                aria-label={t.startRecording}
+                title={t.startRecording}
+                disabled={cooldown > 0 || !hasSession || isBusy}
+                className="size-11 rounded-xl text-muted-foreground"
+              >
+                <Mic className="size-5" aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon"
+                aria-label={t.send}
+                onClick={onSend}
+                disabled={!value.trim() || cooldown > 0 || !hasSession || isBusy}
+                className="size-11 rounded-xl disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+              >
+                <ArrowUp className="size-5" strokeWidth={2.5} aria-hidden="true" />
+              </Button>
             </>
           )}
         </div>
 
-        <p className="mt-2 text-center text-xs text-gray-600">{t.disclaimer}</p>
+        <p className="mt-2 text-center text-xs text-muted-foreground">{t.disclaimer}</p>
       </div>
     </div>
   );

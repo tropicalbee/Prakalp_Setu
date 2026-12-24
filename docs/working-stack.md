@@ -180,7 +180,7 @@ Each trial gets its own row in [evaluation-results.md](evaluation-results.md), i
 - [ ] 7.2 Choose hosting. The resume cookie works only when the frontend and API share a site.
 - [x] 7.3 Change the limit of 10 new sessions per minute per IP address. Many Indian mobile users share one address.
 - [x] 7.4 Update the npm packages with known vulnerabilities.
-- [ ] 7.5 Check the Firebase key's permissions and turn on expiry for `chats.expires_at`. Only the project owner can do this.
+- [x] 7.5 No longer needed. Firebase was removed and chats are stored only in SQLite.
 - [ ] 7.6 Add deployment files. The project has none.
 - [x] 7.7 Add security headers. The API sends no content security policy, `X-Content-Type-Options` or frame protection.
 - [ ] 7.8 Move rate limits to a shared store before running more than one server process. They are kept in memory now.
@@ -191,13 +191,22 @@ Each trial gets its own row in [evaluation-results.md](evaluation-results.md), i
 - [x] 8.1 Remove `gradio` and other unused packages from `requirements.txt`.
 - [ ] 8.2 Remove leftover template files and old browser test folders. The user runs the deletion commands, which are listed in [audit-report.md](audit-report.md).
 
+### 9. Work added after the audit
+
+- [x] 9.1 Try NVIDIA, then Gemini, then Groq for each model call.
+- [x] 9.2 Show a "Before you apply" card with exclusions, clashes with other schemes, time limits and documents, each quoted from the record.
+- [x] 9.3 Prove properties of the eligibility rules in Lean 4, and compare the Python code with them in CI.
+- [x] 9.4 Add an agent for comparisons and questions with several parts. It has three read-only tools. Code checks its draft, and the fixed path answers when the draft fails.
+- [x] 9.5 Rebuild the interface with shadcn/ui.
+- [ ] 9.6 Test the agent on questions that were not used to fix it.
+
 ### What is still open
 
 - 4.3: someone needs to review a sample of the links by hand.
 - 4.4 covers 717 schemes whose FAQ clearly lists documents. In the last three samples of 40, 1 to 5 schemes had a wrong or broken item before the fixes that followed.
 - 5.2: search accepts several rewrites, but the router does not produce them yet. Measuring this needs the real model.
 - 5.3: generated questions also need the real model.
-- 7.1, 7.2, 7.5, 7.6: these depend on where the app will be hosted.
+- 7.1, 7.2, 7.6: these depend on where the app will be hosted.
 - 7.8: `RATE_LIMIT_STORAGE_URI` now accepts a shared store. Nobody has tested it with one.
 - 8.2: the files to delete are listed in [audit-report.md](audit-report.md).
 
@@ -205,7 +214,6 @@ Each trial gets its own row in [evaluation-results.md](evaluation-results.md), i
 
 - Task 2.9 with real voices. The browser tests silence speech.
 - Real voice input, spoken replies and physical phones.
-- Saving to and deleting from the real Firestore.
 - Translation quality, which needs a native reader for each language.
 - Known vulnerabilities in the Python packages.
 

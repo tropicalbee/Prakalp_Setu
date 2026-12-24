@@ -28,15 +28,19 @@ const session = (consent = 'session_only') => ({
   data_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
 });
 
-const answer = (text, { sources = [], eligibility, application, beforeYouApply } = {}) => ({
+const sse = (events) => (
+  events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+);
+
+const answer = (text, { sources = [], eligibility, application, beforeYouApply, comparison } = {}) => ({
   contentType: 'text/event-stream',
-  body: [
+  body: sse([
     ['status', { message: 'Searching' }],
     ['token', { text }],
     ['sources', { items: sources }],
-    ['result', { eligibility, application, before_you_apply: beforeYouApply }],
+    ['result', { eligibility, application, before_you_apply: beforeYouApply, comparison }],
     ['done', { persistence: 'saved' }],
-  ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
+  ]),
 });
 
 const json = (status, body, headers = {}) => ({
@@ -104,7 +108,6 @@ const openApp = async ({ width = 1280, collectErrors = true } = {}) => {
     });
     page.on('pageerror', (error) => consoleErrors.push(error.message));
   }
-  page.on('dialog', (dialog) => dialog.accept());
   await page.goto(ui);
   await ready(page);
   return { context, page, mock };
@@ -145,13 +148,13 @@ const check = async (name, run, options) => {
 };
 
 const unnamedControls = (page) => page.evaluate(() => (
-  [...document.querySelectorAll('button, input, textarea, select, summary')]
+  [...document.querySelectorAll('button, input, textarea, select, summary, [role^="menuitem"]')]
     .filter((element) => element.checkVisibility())
     .filter((element) => !(
       element.getAttribute('aria-label')
       || element.getAttribute('aria-labelledby')
       || [...(element.labels || [])].map((label) => label.textContent).join('').trim()
-      || (element.matches('button, summary') && element.textContent.trim())
+      || (element.matches('button, summary, [role^="menuitem"]') && element.textContent.trim())
       || element.getAttribute('title')
     ))
     .map((element) => element.outerHTML.slice(0, 120))
@@ -188,7 +191,50 @@ const application = {
   progress_updated: false, update_error: null, action_blocked: false, safety_boundary: 'Guidance only.',
 };
 
-const openDetails = (page) => page.getByText(en.view, { exact: true }).last().click();
+const openSources = (page) => button(page, en.sources).last().click();
+const openMenu = (page) => button(page, en.menu).click();
+const menuBox = (page, name) => page.getByRole('menuitemcheckbox', { name, exact: true });
+const dialog = (page) => page.getByRole('alertdialog');
+
+const chooseDelete = async (page) => {
+  await openMenu(page);
+  await page.getByRole('menuitem', { name: en.deleteChat, exact: true }).click();
+  await dialog(page).waitFor();
+};
+
+const deleteChat = async (page) => {
+  await chooseDelete(page);
+  await dialog(page).getByRole('button', { name: en.deleteChat, exact: true }).click();
+};
+
+// A reply the check feeds one event at a time, which a mocked route cannot do.
+const holdChat = (page) => page.evaluate(() => {
+  const realFetch = window.fetch.bind(window);
+  window.fetch = (url, options) => {
+    if (!String(url).endsWith('/chat')) return realFetch(url, options);
+    const stream = new ReadableStream({
+      start(controller) {
+        window.pushChat = (text) => controller.enqueue(new TextEncoder().encode(text));
+        window.endChat = () => controller.close();
+      },
+    });
+    return Promise.resolve(new Response(stream, { status: 200 }));
+  };
+});
+
+const comparison = {
+  schemes: [
+    {
+      scheme_id: 's1', scheme_name: 'Test Scheme', level: 'possible', reason: 'Some conditions match.',
+      amount: null, warning: 'Cannot be combined with another pension.', before_you_apply: null,
+      myscheme_url: 'https://www.myscheme.gov.in/schemes/test',
+    },
+    {
+      scheme_id: 's2', scheme_name: 'ഗുണഭോക്താക്കൾക്കുള്ളവിദ്യാഭ്യാസസഹായധനപദ്ധതി', level: 'unknown',
+      reason: null, amount: null, warning: null, before_you_apply: null, myscheme_url: null,
+    },
+  ],
+};
 
 const runChecks = async () => {
   await check('an official link is clickable and the sentence is complete', async (page, mock) => {
@@ -208,7 +254,7 @@ const runChecks = async () => {
       source_url: null, source_status: 'unverified', myscheme_url: links[0], reference_url: links[1],
     }] });
     await send(page);
-    await openDetails(page);
+    await openSources(page);
     for (const href of links) {
       assert.match(await page.locator(`a[href="${href}"]`).getAttribute('rel'), /noopener/);
     }
@@ -220,7 +266,7 @@ const runChecks = async () => {
     const failures = [json(503, {}), json(429, {}, { 'Retry-After': '1' })];
     mock.routes['POST /sessions/anonymous'] = () => failures.shift() || json(201, session());
     const before = mock.count('POST /sessions/anonymous');
-    await button(page, en.deleteChat).click();
+    await deleteChat(page);
     await page.waitForFunction(() => !document.querySelector('[data-message-role]'));
     await ready(page);
     assert.equal(mock.count('POST /sessions/anonymous') - before, 3);
@@ -229,12 +275,13 @@ const runChecks = async () => {
 
   await check('a failed save-setting change is undone and typing still works', async (page, mock) => {
     mock.routes['DELETE /conversations/:id'] = () => json(500, {});
-    await page.locator(`summary[aria-label="${en.privacy}"]`).click();
-    const box = page.getByRole('checkbox');
+    await openMenu(page);
+    const box = menuBox(page, en.saveChat);
     await box.click();
     await page.getByText(en.saveChangeFailed).waitFor();
     assert.equal(await box.isChecked(), false);
     assert.equal(mock.count('DELETE /conversations/:id'), 1);
+    await page.keyboard.press('Escape');
     await send(page);
   });
 
@@ -247,8 +294,7 @@ const runChecks = async () => {
       return json(200, { application: saved });
     };
     await send(page);
-    await openDetails(page);
-    const messages = await page.locator('[data-message-role]').count();
+    const messages =await page.locator('[data-message-role]').count();
     const items = page.locator('ol li');
     await items.nth(0).getByRole('button', { name: en.markComplete }).click();
     await items.nth(0).getByRole('button', { name: en.reopen }).waitFor();
@@ -276,7 +322,7 @@ const runChecks = async () => {
     await button(page, en.startRecording).click();
     await button(page, en.stopRecording).waitFor();
     assert.deepEqual(await unnamedControls(page), []);
-    await button(page, en.deleteChat).click();
+    await deleteChat(page);
     await recordingStopped(page, mock);
   });
 
@@ -291,8 +337,8 @@ const runChecks = async () => {
   await check('exclusions are listed under their heading', async (page, mock) => {
     mock.routes['POST /chat'] = () => answer('You may be eligible.', { eligibility });
     await send(page);
-    await openDetails(page);
-    const block = page.getByText(en.cannotApplyIf, { exact: true }).locator('..');
+    await openSources(page);
+    const block =page.getByText(en.cannotApplyIf, { exact: true }).locator('..');
     await block.getByRole('listitem').filter({ hasText: 'Income tax payers cannot apply.' }).waitFor();
   });
 
@@ -306,16 +352,124 @@ const runChecks = async () => {
     mock.routes['POST /chat'] = () => answer('You may be eligible.', { eligibility, beforeYouApply });
     await page.setViewportSize({ width: 320, height: 800 });
     await send(page);
-    await openDetails(page);
+    await openSources(page);
     assert.equal(await page.getByText(en.cannotApplyIf, { exact: true }).count(), 0);
     assert.equal(await page.getByText(quote, { exact: true }).isVisible(), false);
-    await page.locator('summary').filter({ hasText: en.beforeYouApply }).click();
+    await button(page, en.beforeYouApply).click();
     await page.getByText(quote, { exact: true }).waitFor();
     assert.equal(await page.getByText(en.notMentioned, { exact: true }).count(), 2);
     assert.ok(await page.evaluate(() => document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth + 1));
   });
 
-  await check('no horizontal overflow and a visible send button in four languages', async (page) => {
+  await check('one scheme has one Sources button, and a long card never scrolls the page', async (page, mock) => {
+    const beforeYouApply = {
+      scheme_id: 's1', scheme_name: 'Test Scheme', myscheme_url: null,
+      cannot_apply: Array.from({ length: 30 }, (_, index) => ({ quote: `Condition ${index}.`, section: 'exclusions' })),
+      cannot_combine: [], deadlines: [], documents: [], incomplete: [],
+    };
+    const sources = ['s1', 's2'].map((id) => ({
+      scheme_id: id, scheme_name: `Scheme ${id}`, section: 'overview', excerpt: `Text of ${id}.`,
+      source_url: null, source_status: 'unverified',
+    }));
+    mock.routes['POST /chat'] = () => answer('A long line.\n'.repeat(40), { beforeYouApply, sources });
+    await send(page);
+    assert.equal(await button(page, en.sources).count(), 1);
+    await openSources(page);
+    await page.getByText('Text of s2.', { exact: true }).waitFor();
+    await button(page, en.beforeYouApply).click();
+    await page.getByText('Condition 29.', { exact: true }).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+    assert.deepEqual(await page.evaluate(() => [
+      window.scrollY, document.scrollingElement.scrollTop,
+      document.scrollingElement.scrollHeight - window.innerHeight,
+    ]), [0, 0, 0]);
+  });
+
+  await check('steps shimmer, are announced once each, and collapse into one line', async (page) => {
+    await holdChat(page);
+    await page.locator('textarea').fill('Tell me about a scheme');
+    await button(page, en.send).click();
+    await page.waitForFunction(() => window.pushChat);
+    const push = (events) => page.evaluate((text) => window.pushChat(text), sse(events));
+    await push([['status', { message: 'Searching' }], ['status', { message: 'Searching' }], ['status', { message: 'Checking' }]]);
+    const lines = page.locator('[data-working] [data-slot="trace-line"]');
+    await lines.nth(1).waitFor();
+    assert.deepEqual(await lines.allInnerTexts(), ['Searching', 'Checking']);
+    assert.equal(await lines.nth(0).getAttribute('data-status'), null);
+    assert.equal(await lines.nth(1).getAttribute('data-status'), 'running');
+    const animation = await lines.nth(1).locator('[data-slot="trace-title"]')
+      .evaluate((element) => getComputedStyle(element).animationName);
+    assert.match(animation, /shimmer/);
+    assert.equal(await page.locator('p[role="status"].sr-only').textContent(), 'Checking');
+    assert.equal(await page.locator('[role="log"] [data-working]').count(), 0);
+    await button(page, en.cancel).waitFor();
+
+    await push([['token', { text: 'Done.' }], ['done', {}]]);
+    await page.evaluate(() => window.endChat());
+    await ready(page);
+    const summary = button(page, en.checkedSteps.replace('{count}', '2'));
+    assert.equal(await summary.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.getByText('Searching', { exact: true }).isVisible(), false);
+    await summary.click();
+    await page.getByText('Searching', { exact: true }).waitFor();
+  });
+
+  await check('a comparison lists two schemes, with the warning quoted', async (page, mock) => {
+    mock.routes['POST /chat'] = () => answer('Two schemes fit. Where do you live?', { comparison });
+    await page.setViewportSize({ width: 320, height: 800 });
+    await send(page);
+    const schemes = bots(page).locator('ul > li').filter({ has: page.locator('h3') });
+    assert.equal(await schemes.count(), 2);
+    assert.ok((await schemes.nth(0).innerText()).includes(`“${comparison.schemes[0].warning}”`));
+    assert.ok((await schemes.nth(1).innerText()).includes(en.readConditions));
+    assert.ok(!(await schemes.nth(1).innerText()).includes(en.levels.unknown));
+    assert.equal(await page.locator('[data-warning]').count(), 1);
+    assert.equal(await page.locator('[data-question]').innerText(), 'Where do you live?');
+    const reply = await bots(page).innerText();
+    assert.ok(reply.indexOf('Where do you live?') > reply.indexOf(comparison.schemes[1].scheme_name));
+    assert.ok(await page.evaluate(() => document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth + 1));
+  });
+
+  await check('voice is off for a new visitor and a saved choice wins', async (page) => {
+    await openMenu(page);
+    assert.equal(await menuBox(page, en.readAloud).isChecked(), false);
+    assert.equal(await menuBox(page, en.readAloud).locator('[data-state]').innerText(), en.off);
+    await menuBox(page, en.readAloud).click();
+    assert.equal(await menuBox(page, en.readAloud).locator('[data-state]').innerText(), en.on);
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await ready(page);
+    await openMenu(page);
+    assert.equal(await menuBox(page, en.readAloud).isChecked(), true);
+  });
+
+  await check('the delete dialog can be cancelled or confirmed', async (page, mock) => {
+    await send(page);
+    await chooseDelete(page);
+    assert.ok((await dialog(page).innerText()).includes(en.deleteConfirm));
+    await dialog(page).getByRole('button', { name: en.cancel, exact: true }).click();
+    await dialog(page).waitFor({ state: 'hidden' });
+    assert.equal(mock.count('DELETE /conversations/:id'), 0);
+    assert.equal(await bots(page).count(), 1);
+    await deleteChat(page);
+    await page.waitForFunction(() => !document.querySelector('[data-message-role]'));
+    assert.equal(mock.count('DELETE /conversations/:id'), 1);
+  });
+
+  await check('the menu works from the keyboard', async (page) => {
+    await button(page, en.menu).focus();
+    await page.keyboard.press('Enter');
+    const readAloud = menuBox(page, en.readAloud);
+    await readAloud.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'menuitemcheckbox');
+    await page.keyboard.press('Enter');
+    assert.equal(await readAloud.isChecked(), true);
+    await page.keyboard.press('Escape');
+    await readAloud.waitFor({ state: 'hidden' });
+    await page.waitForFunction((name) => document.activeElement?.textContent === name, en.menu);
+  });
+
+  await check('no horizontal overflow and a visible send button in four languages', async (page, mock) => {
+    mock.routes['POST /chat'] = () => answer('Answer.', { comparison, application });
     await send(page);
     for (const [locale, language] of [['en-IN', 'English'], ['hi-IN', 'Hindi'], ['ta-IN', 'Tamil'], ['ml-IN', 'Malayalam']]) {
       await page.locator('select').selectOption(locale);
@@ -370,20 +524,23 @@ const runChecks = async () => {
     assert.deepEqual(await unnamedControls(page), []);
     mock.routes['POST /chat'] = () => answer('Answer.', { eligibility, application });
     await send(page);
-    await openDetails(page);
-    await page.locator(`summary[aria-label="${en.privacy}"]`).click();
+    await openSources(page);
+    assert.deepEqual(await unnamedControls(page), []);
+    await openMenu(page);
     assert.deepEqual(await unnamedControls(page), []);
   });
 
-  await check('Tab reaches the input, send, language and privacy controls', async (page) => {
+  await check('Tab reaches the input, send, language and menu controls', async (page) => {
     // A disabled send button cannot take focus.
     await page.locator('textarea').fill('hello');
     const reached = new Set();
     for (let press = 0; press < 30; press += 1) {
       await page.keyboard.press('Tab');
-      reached.add(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')));
+      reached.add(await page.evaluate(() => (
+        document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent
+      )));
     }
-    for (const label of [en.messageLabel, en.send, en.language, en.privacy]) {
+    for (const label of [en.messageLabel, en.send, en.language, en.menu]) {
       assert.ok(reached.has(label), `Tab never reached: ${label}`);
     }
   });

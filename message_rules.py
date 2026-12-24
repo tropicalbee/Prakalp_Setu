@@ -10,6 +10,7 @@ from langchain_core.messages import AnyMessage
 
 from eligibility import FactKey, extract_profile_facts
 from retrieval import query_terms
+from scheme_ingestion import SENTENCE_END
 
 
 MAX_RETRIEVAL_QUERY_CHARS = 500
@@ -148,6 +149,57 @@ BROAD_DISCOVERY_INDIC = re.compile(
 )
 # A reply this short to an open question is a failed answer, not a change of subject.
 MAX_UNREAD_REPLY_WORDS = 3
+
+
+# Schemes open only to one group: who they are for, and words that show the person belongs to it.
+_RESTRICTED_GROUPS = tuple(
+    (
+        re.compile(rf"\b(?:{group})", re.I),
+        re.compile(
+            rf"\b(?:child(?:ren)?|sons?|daughters?|wards?|dependa?nts?) of (?:[\w'’-]+ ){{0,4}}?(?:{group})|"
+            rf"\b(?:applicant|student|beneficiary)s? (?:must|should|shall) be (?:[\w'’-]+ ){{0,4}}?(?:{group})",
+            re.I,
+        ),
+        re.compile(said, re.I),
+    )
+    for group, said in (
+        (r"(?:construction|building)(?: (?:and|&) (?:other )?construction)? workers?|BOCW",
+         r"construction|building work|mason|निर्माण|राजमिस्त्री|নির্মাণ|রাজমিস্ত্রি"),
+        (r"transport workers?", r"transport|driver|conductor|परिवहन|ड्राइवर|চালক|পরিবহন|ড্রাইভার"),
+        (r"(?:be+di|bidi|mine|cine) (?:\w+ )?workers?", r"be+di|bidi|mine work|miner\b|cine|बीड़ी|বিড়ি"),
+        (r"labou?r welfare (?:board|fund)", r"labou?r|worker|मज़दूर|मजदूर|श्रमिक|শ্রমিক"),
+        (r"ex[- ]?service|war (?:widow|disabled)|defence personnel|sainik",
+         r"ex[- ]?service|army|soldier|veteran|military|navy|air force|defen[cs]e|सैनिक|फौज|সৈনিক|সেনা"),
+        (r"journalists?|media persons?", r"journalist|reporter|media|press\b|पत्रकार|সাংবাদিক"),
+        (r"fisher(?:m[ae]n|wom[ae]n|s\b|folk|ies)|fishing", r"fish|मछ|মৎস্য|মাছ|জেলে"),
+        (r"weavers?|handloom|artisans?", r"weav|handloom|artisan|बुनकर|कारीगर|তাঁত|কারিগর"),
+        (r"advocates?\b|lawyers?", r"advocate|lawyer|वकील|উকিল|আইনজীবী"),
+        (r"artists?\b|litterateurs?", r"artist|singer|dancer|painter|writer|कलाकार|শিল্পী"),
+        (r"sports ?(?:persons?|m[ae]n|wom[ae]n)|athletes?", r"sport|athlete|player|खिलाड़ी|খেলোয়াড়"),
+    )
+)
+# "Preference to children of ex-servicemen" restricts nobody.
+_OPEN_TO_OTHERS = re.compile(r"preference|priority|reserv|relaxation|quota|also|either", re.I)
+
+
+def restricted_to_other_group(scheme_name: str, eligibility_text: str, said: str) -> bool:
+    """Whether the scheme is only for a group the person never said they belong to."""
+
+    said = unicodedata.normalize("NFC", said)
+    lines = [line for line in SENTENCE_END.split(eligibility_text) if not _OPEN_TO_OTHERS.search(line)]
+    return any(
+        (name.search(scheme_name) or any(restriction.search(line) for line in lines))
+        and not belongs.search(said)
+        for name, restriction, belongs in _RESTRICTED_GROUPS
+    )
+
+
+# A question, with or without its mark, in English, Hindi, Bengali or their Latin spelling.
+ASKS_SOMETHING = re.compile(
+    r"[?？]|\b(?:which|what|how|compare|can|difference|better|kya|kaun\w*|kitn\w*|kon\w*|koto|antar)\b|"
+    r"क्या|कौन|कितन|अंतर|কি\b|কী|কোন|কত|পার্থক্য",
+    re.I,
+)
 
 
 def latest_human_message(messages: Sequence[AnyMessage]) -> str:

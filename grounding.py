@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, Mapping, Sequence
 
 from api_contracts import SupportedLocale
@@ -74,7 +75,11 @@ _PERIOD_PATTERNS: Mapping[str, re.Pattern[str]] = {
 }
 # "three times a year" counts payments; it does not say what the amount covers.
 _FREQUENCY_PATTERN = re.compile(
-    r"\b(?:\w+ times|twice|thrice) (?:a|per|every|each|in a) (?:year|month|day)\b", re.I,
+    r"\b(?:\w+ times|twice|thrice) (?:a|per|every|each|in a) (?:year|month|day)\b|"
+    # "in three instalments" too, but "instalments of Rs 2000" says what 2000 covers.
+    r"\bin \w+ (?:equal )?instal?lments\b(?!\s+of\b)|"
+    r"(?:दो|तीन|चार|[2-4]) (?:समान )?(?:किस्तों|क़िस्तों|किश्तों) में|(?:দুই|দুটি|তিন|তিনটি|চার|[2-4]) (?:সমান )?কিস্তিতে",
+    re.I,
 )
 _CLAUSE_BREAK = re.compile(r"[,;()\n।|]|\.\s+(?=[A-Z])")
 
@@ -123,19 +128,129 @@ KINDS_OF_SCHEME = frozenset({
 })
 
 
+# A reply to the person must not decide whether they get a scheme; only the rules do that.
+_ENGLISH_VERDICT = re.compile(
+    r"\b(?:you(?:r [a-z]+)?|i think you)\b(?:['’](?:re|ll|d))?(?:\s+[a-z'’]+){0,3}?\s+"
+    r"(?:(?:in)?eligible|qualif(?:y|ies|ied)|entitled)\b|"
+    r"\byou(?:['’](?:ll|d)| will| would| can| may| could| should| shall|['’]re going to)?"
+    r"(?:\s+(?:also|definitely|both|not))?\s+(?:(?:get|receive)(?!\s+(?:(?:the|a|an)\s+)?(?:application|form|help|details|information))|"
+    r"be (?:selected|approved|sanctioned|granted)|"
+    r"meet (?:the|all|its))\b|"
+    r"\byou (?:meet|satisfy) (?:the|all|its)\b|"
+    r"\byou (?:cannot|can['’]t|won['’]t|will not|do not|don['’]t) (?:qualify|get|receive)\b(?!\s+(?:both|the two))|"
+    r"^\W*(?:yes|no)\b[^.]{0,40}\b(?:eligible|qualify)",
+    re.I,
+)
+# "Check whether you are eligible" asks; it does not decide.
+_ASKS_ELIGIBILITY = re.compile(
+    r"\b(?:whether|if) you(?:\s+(?:are|will|would|can|could|may)|['’]re)?(?:\s+be)?\s+(?:eligible|qualify|get|receive)\b",
+    re.I,
+)
+# The same hedges and conditions in Hindi, Bengali and Assamese.
+_INDIC_ASKS = re.compile(unicodedata.normalize("NFC", (
+    r"(?:पात्र|योग्य)(?:\s+(?:हैं|है|हों|हो))?\s+या\s+नहीं|(?:अगर|यदि)\s+आप[^,।]{0,30}?(?:पात्र|योग्य)\s+(?:हैं|हों|हो)|"
+    r"(?:যোগ্য|পাবেন)\s*(?:কি[\s-]*না)|যোগ্য\s+নে\s+নহয়|যদি\s+আপনি[^,।]{0,30}?যোগ্য\s+হন"
+)))
+# For each script: words that address the person, and words that decide. Both must share a sentence.
+_INDIC_VERDICTS = tuple(
+    (re.compile(unicodedata.normalize("NFC", person)), re.compile(unicodedata.normalize("NFC", verdict)))
+    for person, verdict in (
+        (r"आप|तुम|तुला|तुझ", r"पात्र(?!त)|अपात्र|योग्य|हकदार|हक़दार|मिलेग|मिलेंग|मिल सकत|पाएंगे|पाएँगे|मिळेल|मिळतील|मिळू शक"),
+        (r"আপনি|আপনার|তুমি|তোমার|আপুনি|আপোনা", r"যোগ্য(?!ত)|অযোগ্য|পাবেন|পাবে\b|পেতে পার|পাব পাৰ|পাবলৈ|পাবা"),
+        (r"நீங்கள்|உங்கள|உங்களு", r"தகுதியுடை|தகுதியான|தகுதி பெற|தகுதி உள்ள|தகுதியில்லை|கிடைக்கும்|பெறுவீ|பெறலாம்"),
+        (r"మీరు|మీకు", r"అర్హులు|అర్హులే|అర్హులవు|అనర్హు|అర్హత పొంద|అర్హత ఉ|అర్హత లేదు|లభిస్తుంది|పొందుతారు|పొందవచ్చు|వస్తుంది"),
+        (r"તમે|તમને|તમારા", r"પાત્ર(?!તા)|લાયક|મળશે|મળી શક|મેળવી શક"),
+        (r"നിങ്ങ", r"അർഹ(?!ത)|അർഹത(?:യുണ്ട്|യില്ല| ഉണ്ട്| ഇല്ല| നേട)|ലഭിക്കും|ലഭിക്കാം"),
+        (r"ਤੁਸੀਂ|ਤੁਹਾ", r"ਯੋਗ(?!ਤਾ|ਦਾਨ)|ਅਯੋਗ|ਹੱਕਦਾਰ|ਮਿਲੇਗ|ਮਿਲਣਗੇ|ਮਿਲ ਸਕਦ"),
+        (r"ଆପଣ|ତୁମ", r"ଯୋଗ୍ୟ(?!ତା)|ଅଯୋଗ୍ୟ|ପାଇବେ|ପାଇପାରିବେ|ମିଳିବ"),
+    )
+)
+
+
+def claims_eligibility(text: str) -> bool:
+    """Whether a reply tells the person that they are or are not eligible, or will get a scheme."""
+
+    for sentence in SENTENCE_BREAK.split(unicodedata.normalize("NFC", text)):
+        if _ENGLISH_VERDICT.search(_ASKS_ELIGIBILITY.sub(" ", sentence)):
+            return True
+        sentence = _INDIC_ASKS.sub(" ", sentence)
+        if any(person.search(sentence) and verdict.search(sentence) for person, verdict in _INDIC_VERDICTS):
+            return True
+    return False
+
+
+# Words that put two schemes side by side, then the taking of them, then what turns it into a no.
+_TOGETHER = re.compile(unicodedata.normalize("NFC", (
+    r"\b(?:both|together|simultaneously|at the same time|along with|combined?|ek saa?th|dono|eks[ah]*the|eksonge|duto)\b|"
+    r"साथ|दोनों|একসাথে|একসঙ্গে|একত্রে|দুটো|দুটি|উভয়"
+)), re.I)
+_TAKING = re.compile(unicodedata.normalize("NFC", (
+    r"\b(?:can|could|may|cannot|can['’]t)\b[^.]{0,60}?\b(?:take|taken|hold|held|have|avail|apply|keep|join|enrol|combine|get|receive)\w*|"
+    r"\b(?:allowed|permitted|possible)\b|\b(?:le|rakh|chala|apply kar|nite|rakhte)\s+(?:sak|par|jab|jay)\w*|"
+    r"(?:ले|लेने|रख|लिए|ली|लिया|चल|उठा|आवेदन कर|जुड़)[^।]{0,20}?(?:सक|रोक|मनाही)|अनुमति|"
+    r"(?:নেওয়া|নিতে|রাখা|রাখতে|আবেদন করতে|চালাতে|গ্রহণ)[^।]{0,25}?(?:যায়|যাবে|যেতে|পার|সম্ভব|নিষেধ)"
+)), re.I)
+_NO_BAR = re.compile(unicodedata.normalize("NFC", (
+    r"\b(?:no (?:restriction|bar|prohibition)|nothing (?:stops|prevents|bars))\b|(?:रोक|प्रतिबंध|मनाही) नहीं|"
+    r"(?:নিষেধাজ্ঞা|বাধা) নেই"
+)), re.I)
+_REFUSED = re.compile(unicodedata.normalize("NFC", (
+    r"\b(?:cannot|can['’]t|may not|not (?:be )?(?:allowed|permitted|possible))\b|\b(?:nahin?|na)\s+(?:le|rakh|sak|par)|"
+    r"नहीं[^।]{0,25}?(?:सक|जा)|सक\S* नहीं|रोक है|मनाही है|যাবে না|যায় না|পারবেন না|নিষেধ|সম্ভব নয়"
+)), re.I)
+# Saying that it is not known is neither a yes nor a no.
+_UNDECIDED = re.compile(unicodedata.normalize("NFC", (
+    r"\bwhether\b|\b(?:ask|check|confirm)\b[^.]{0,40}\bif\b|\bki na\b|\bya nahin?\b|या नहीं|बारे में[^।]{0,30}?नहीं|"
+    r"কি না|কিনা|(?:বিষয়ে|ব্যাপারে|সম্পর্কে)[^।]{0,30}?নেই"
+)), re.I)
+_LEADING_YES = re.compile(unicodedata.normalize("NFC", r"\W*(?:yes\b|haan\b|hyan\b|हाँ|हां|হ্যাঁ)"), re.I)
+
+
+def combining_claims(text: str) -> set[str]:
+    """Whether a reply says two schemes can ("yes") or cannot ("no") be held together."""
+
+    claims = set()
+    for sentence in SENTENCE_BREAK.split(unicodedata.normalize("NFC", text)):
+        if not _TOGETHER.search(sentence) or (
+            _UNDECIDED.search(sentence) and not _LEADING_YES.match(sentence)
+        ):
+            continue
+        if _NO_BAR.search(sentence):
+            claims.add("yes")
+        elif _TAKING.search(sentence):
+            claims.add("no" if _REFUSED.search(sentence) else "yes")
+    return claims
+
+
+# A Latin letter straight after an Indic one is a broken word; "Yojanaতে" is not.
+_BROKEN_WORD = re.compile(r"[\u0900-\u0963\u0966-\u0d7f][A-Za-z]")
+
+
 def written_in_locale(
     text: str,
     locale: SupportedLocale,
     scheme_names: Sequence[str] = (),
+    known_words: frozenset[str] = frozenset(),
 ) -> bool:
     """Check the script of an answer, leaving out the scheme names kept in English."""
 
     block = _LOCALE_SCRIPT_BLOCKS.get(locale)
     if block is None:
         return True
+    if _BROKEN_WORD.search(text):
+        return False
     remaining = text
     for name in scheme_names:
         remaining = remaining.replace(name, " ")
+    if known_words:
+        # An answer made only of record words is still English.
+        if not any(block[0] <= ord(character) <= block[1] for character in remaining):
+            return False
+        remaining = re.sub(
+            r"[A-Za-z]+",
+            lambda word: " " if word[0].casefold() in known_words or (word[0].isupper() and len(word[0]) > 1) else word[0],
+            remaining,
+        )
     letters = [character for character in remaining if character.isalpha()]
     if not letters:
         return True

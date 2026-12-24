@@ -53,6 +53,11 @@ E5_VECTOR_NOISE_FLOOR = 0.78
 E5_VECTOR_FULL_MATCH = 0.86
 MAX_ALTERNATIVE_QUERIES = 3
 ALTERNATIVE_QUERY_WEIGHT = 0.5
+MAX_NAME_WORDS = 6
+# Punctuation and the words for "and" or "or" that separate two scheme names.
+_BETWEEN_NAMES = re.compile(
+    r"[.?!।,;:()]+|(?<!\S)(?:and|or|with|than|vs|versus|aur|ya|ar|aar|ba|और|या|तथा|আর|ও|এবং|বা|নাকি|&)(?!\S)", re.I,
+)
 # Off by default until measured: reject when the best scheme lacks the query's rarest known word.
 OFF_TOPIC_KEY_TERM_RULE = False
 TERM_CACHE_PASSAGES = 2048
@@ -329,6 +334,24 @@ class SchemeSearchService:
         if matches and matches[0].score >= CONFIDENT_NAME_SCORE:
             return matches[0]
         return None
+
+    def named_schemes(self, message: str) -> set[str]:
+        """The schemes a message names, read one phrase at a time so two names do not dilute."""
+
+        found: set[str] = set()
+        for part in _BETWEEN_NAMES.split(message):
+            words = part.split()
+            start = 0
+            while start < len(words) and len(found) < 2:
+                for length in range(min(MAX_NAME_WORDS, len(words) - start), 0, -1):
+                    match = self._name_index.distinctive_match(" ".join(words[start : start + length]))
+                    if match:
+                        found.add(match.scheme_id)
+                        start += length
+                        break
+                else:
+                    start += 1
+        return found
 
     def names_scheme_in_full(self, query: str) -> bool:
         return self._name_index.phrase_match(query) is not None

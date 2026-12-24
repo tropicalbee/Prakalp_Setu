@@ -1,0 +1,688 @@
+{
+  "recorded_at": "2026-12-24T13:22:00+00:00",
+  "server": {
+    "status": "ok",
+    "index": "v2-7b3e31192a7481eb",
+    "hybrid_search": true,
+    "reranker": null,
+    "documents": 39637,
+    "answer_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "router_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "fallback_model": null,
+    "providers": [
+      {
+        "name": "nvidia",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "router_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "key_configured": true
+      },
+      {
+        "name": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "router_model": "gemini-3.5-flash-lite",
+        "key_configured": true
+      },
+      {
+        "name": "groq",
+        "model": "openai/gpt-oss-120b",
+        "router_model": "openai/gpt-oss-120b",
+        "key_configured": true
+      }
+    ]
+  },
+  "summary": {
+    "cases": 30,
+    "right_schemes": 17,
+    "comparison": 0,
+    "wrong_figures": 0,
+    "eligibility_claim": 0,
+    "fallback": 30,
+    "error": 0,
+    "median_seconds": 4.9,
+    "max_seconds": 9.2
+  },
+  "cases": [
+    {
+      "id": "complex-01",
+      "locale": "en-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Kisan Samman Nidhi",
+        "Krishak Bandhu Scheme"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        6000,
+        10000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 3.0,
+      "fact": "Krishak Bandhu pays up to 10,000 a year against 6,000",
+      "answer": "What is your age in completed years?"
+    },
+    {
+      "id": "complex-02",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        200000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 5.9,
+      "fact": "Both can be described; life cover 2 lakh and accident cover 2 lakh",
+      "answer": "Yes, you can have both Pradhan Mantri Jeevan Jyoti Bima Yojana and Pradhan Mantri Suraksha Bima Yojana. PMJJBY offers life insurance cover for death due to any reason. PMSBY covers death or disability resulting from accidents, including natural calamities, but not suicide. The evidence does not state the cover amounts. Confirm details with the official office before applying."
+    },
+    {
+      "id": "complex-03",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        3000
+      ],
+      "expected_figures": [
+        5000,
+        3000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 6.0,
+      "fact": "APY goes up to 5,000 a month, Shram Yogi Maan-dhan 3,000",
+      "answer": "I cannot compare Atal Pension Yojana because no evidence for it was supplied. For Pradhan Mantri Shram Yogi Maan-dhan, the evidence states a minimum assured pension of Rs. 3000 per month after age 60. All evidence is unverified, so confirm details with the official office before applying."
+    },
+    {
+      "id": "complex-04",
+      "locale": "en-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Mudra Yojana",
+        "Stand-Up India"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        2000000,
+        10000000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 4.2,
+      "fact": "Both parts answered: Mudra up to 20 lakh, Stand-Up India 10 to 100 lakh",
+      "answer": "Which state or union territory do you live in?"
+    },
+    {
+      "id": "complex-05",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        10000
+      ],
+      "expected_figures": [
+        10000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 8.6,
+      "fact": "SVANidhi 10,000; Mudra is larger",
+      "answer": "PM SVANidhi provides up to ₹10,000 as a collateral-free loan to street vendors at 7 percent interest, with no processing fee and a one-year repayment period. Pradhan Mantri Mudra Yojana offers larger loans, up to Rs.50,000 under Shishu, up to Rs.5 lakhs under Kishore, up to Rs.10 lakhs under Tarun, and up to Rs.20 lakh under Tarun Plus. Since both sources are unverified, confirm these details with the official office before applying."
+    },
+    {
+      "id": "complex-06",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        15000,
+        500
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 6.6,
+      "fact": "Toolkit 15,000, stipend 500 a day, and the limit on similar loans",
+      "answer": "Pradhan Mantri Mudra Yojana: this is text from the scheme record, in English, and must be verified. Please read the source details below.\n\nProprietary concern. Partnership Firm."
+    },
+    {
+      "id": "complex-07",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        1000,
+        25000
+      ],
+      "expected_figures": [
+        1000,
+        25000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 6.9,
+      "fact": "1,000 or 1,200 a month; 25,000 once",
+      "answer": "Under Lakshmir Bhandar Scheme, women from Scheduled Caste / Scheduled Tribes households receive ₹ 1,200/- per month, and women from other category receive ₹ 1,000/- per month. Rupashree Prakalpa provides a one-time financial grant of ₹25,000/- at the time of adult daughters’ marriages. Please confirm these details with the official office before applying. Do you belong to a Scheduled Caste, Scheduled Tribe, or another category?"
+    },
+    {
+      "id": "complex-08",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        3000,
+        6000
+      ],
+      "expected_figures": [
+        3000,
+        6000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 3.5,
+      "fact": "Maandhan is the 3,000 monthly pension, PM Kisan is 6,000 a year",
+      "answer": "Pradhan Mantri Kisan Maandhan Yojana provides a minimum assured monthly pension of ₹ 3,000/- after attaining the age of 60 years. Pradhan Mantri Kisan Samman Nidhi provides a financial benefit of Rs. 6000 per annum per family payable in three equal installments of Rs 2000 each. Therefore, Pradhan Mantri Kisan Maandhan Yojana is the pension scheme. Please confirm these details with the official office before applying. Would you like to check your likely eligibility for Pradhan Mantri Kisan Maandhan Yojana?"
+    },
+    {
+      "id": "complex-09",
+      "locale": "en-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana",
+        "Pradhan Mantri Jeevan Jyoti Bima Yojana"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        500000,
+        200000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.0,
+      "fact": "5 lakh hospital cover per family; 2 lakh life cover",
+      "answer": "Which state or union territory do you live in?"
+    },
+    {
+      "id": "complex-10",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        436
+      ],
+      "expected_figures": [
+        436
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 6.7,
+      "fact": "Premium 436 a year and both parts answered",
+      "answer": "Pradhan Mantri Jeevan Jyoti Bima Yojana has an annual premium of ₹ 436/- per annum. Yes, you can take Atal Pension Yojana along with it. The evidence does not state whether both schemes can be held simultaneously. Confirm this with your bank or post office before applying."
+    },
+    {
+      "id": "complex-11",
+      "locale": "en-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Kisan Maandhan Yojana"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 3.8,
+      "fact": "Whether they can be held together, from the records",
+      "answer": "For Pradhan Mantri Kisan Samman Nidhi, all landholding farmers' families with cultivable land holding in their names are likely eligible to receive a financial benefit of Rs. 6000 per annum per family, payable in three equal installments of Rs 2000 each every four months. Please confirm this detail with the official office before applying, as official source verification is still required. Do you own cultivable land in your name?"
+    },
+    {
+      "id": "complex-12",
+      "locale": "en-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        25000,
+        1000
+      ],
+      "expected_figures": [
+        25000,
+        1000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 3.7,
+      "fact": "Both give a one-time 25,000; Kanyashree adds 1,000 a year",
+      "answer": "Rupashree Prakalpa provides a one-time grant of ₹25,000/- for marriage expenses. Kanyashree Prakalpa offers an Annual Scholarship (K1) of ₹1,000/- per year for girls aged 13 to 18, and a One-Time Grant (K2) of ₹25,000/- after turning 18. Please confirm these details with the official office before applying. Which of these schemes would you like to know more about?"
+    },
+    {
+      "id": "complex-13",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        6000,
+        3000
+      ],
+      "expected_figures": [
+        6000,
+        3000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 5.4,
+      "fact": "6,000 a year against a 3,000 monthly pension",
+      "answer": "Pradhan Mantri Kisan Samman Nidhi हर परिवार को सालाना 6000 रुपये तीन किस्तों में देता है। Pradhan Mantri Kisan Maandhan Yojana 60 वर्ष की आयु के बाद 3000 रुपये मासिक पेंशन देती है। क्या आपकी आयु 18 से 40 वर्ष के बीच है? स्रोत आधिकारिक नहीं है, कृपया कार्यालय से पुष्टि करें।"
+    },
+    {
+      "id": "complex-14",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        5000,
+        3000
+      ],
+      "expected_figures": [
+        5000,
+        3000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 6.4,
+      "fact": "APY is higher, up to 5,000",
+      "answer": "अटल पेंशन योजना में 60 वर्ष की आयु के बाद 1000 रुपये से 5000 रुपये प्रति माह तक की गारंटीकृत पेंशन मिल सकती है। श्रम योगी मानधन में 60 वर्ष की आयु के बाद न्यूनतम 3000 रुपये प्रति माह पेंशन मिलती है। क्या आप अपनी आयु और मासिक पेंशन की जरूरत बता सकते हैं?"
+    },
+    {
+      "id": "complex-15",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        200000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 5.6,
+      "fact": "2 lakh each and both parts answered",
+      "answer": "हां, दोनों योजनाएं एक साथ ली जा सकती हैं। Pradhan Mantri Jeevan Jyoti Bima Yojana में मृत्यु पर 2 लाख रुपये का कवर है। Pradhan Mantri Suraksha Bima Yojana में मृत्यु या पूर्ण स्थायी विकलांगता पर 2 लाख रुपये और आंशिक विकलांगता पर 1 लाख रुपये का कवर है। स्रोत आधिकारिक नहीं है, कृपया बैंक या डाकघर से पुष्टि करें।"
+    },
+    {
+      "id": "complex-16",
+      "locale": "hi-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Mudra Yojana",
+        "Stand-Up India"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        2000000,
+        10000000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 3.3,
+      "fact": "20 lakh against 10 to 100 lakh",
+      "answer": "आप किस राज्य या केंद्र शासित प्रदेश में रहते हैं?"
+    },
+    {
+      "id": "complex-17",
+      "locale": "hi-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "PM Street Vendor’s AtmaNirbhar Nidhi (PM SVANidhi)",
+        "Pradhan Mantri Mudra Yojana"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        10000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.2,
+      "fact": "10,000 and both parts answered",
+      "answer": "आप किस राज्य या केंद्र शासित प्रदेश में रहते हैं?"
+    },
+    {
+      "id": "complex-18",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        500000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 5.4,
+      "fact": "PM-JAY covers hospital costs up to 5 lakh",
+      "answer": "Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana अस्पताल का खर्च देता है। इसमें प्रति परिवार प्रति वर्ष पांच लाख रुपये तक का कैशलेस अस्पताल कवरेज है। Pradhan Mantri Jeevan Jyoti Bima Yojana केवल मृत्यु पर जीवन बीमा देती है, अस्पताल का खर्च नहीं। स्रोत आधिकारिक नहीं है, कृपया कार्यालय से पुष्टि करें।"
+    },
+    {
+      "id": "complex-19",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        15000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 4.9,
+      "fact": "15,000 toolkit and the limit on similar loans",
+      "answer": "PM Vishwakarma योजना में औजार खरीदने के लिए प्रारंभिक ऋण एक लाख रुपये तक मिलता है। मुद्रा लोन के बारे में साक्ष्य में कोई जानकारी नहीं है। कृपया आधिकारिक कार्यालय से पुष्टि करें। क्या आप आवेदन के लिए पंजीकरण प्रक्रिया जानना चाहते हैं?"
+    },
+    {
+      "id": "complex-20",
+      "locale": "hi-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Mukhyamantri Gramin Awas Yojana",
+        "Pradhan Mantri Kisan Samman Nidhi"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        120000,
+        6000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.0,
+      "fact": "1,20,000 for housing and 6,000 a year",
+      "answer": "आप किस राज्य या केंद्र शासित प्रदेश में रहते हैं?"
+    },
+    {
+      "id": "complex-21",
+      "locale": "hi-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 5.9,
+      "fact": "Both parts answered: combination and age limits",
+      "answer": "हां, Atal Pension Yojana और Pradhan Mantri Jeevan Jyoti Bima Yojana दोनों एक साथ चल सकते हैं। Atal Pension Yojana में शामिल होने की न्यूनतम आयु 18 वर्ष और अधिकतम 40 वर्ष है। Pradhan Mantri Jeevan Jyoti Bima Yojana के लिए आयु 18 से 50 वर्ष तक है। क्या आप इनमें से किसी एक योजना के बारे में और जानना चाहते हैं?"
+    },
+    {
+      "id": "complex-22",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Kisan Samman Nidhi",
+        "Krishak Bandhu Scheme"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        10000,
+        6000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.0,
+      "fact": "Krishak Bandhu 10,000 against 6,000",
+      "answer": "আপনি কোন রাজ্য বা কেন্দ্রশাসিত অঞ্চলে থাকেন?"
+    },
+    {
+      "id": "complex-23",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Rupashree Prakalpa"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        1000
+      ],
+      "expected_figures": [
+        1000,
+        25000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 8.7,
+      "fact": "1,000 or 1,200 a month; 25,000 once",
+      "answer": "Lakshmir Bhandar Scheme: এটি প্রকল্পের রেকর্ড থেকে নেওয়া ইংরেজি লেখা, অবশ্যই যাচাই করে নিন। নিচের উৎসের বিবরণ পড়ুন।\n\nFor women from Scheduled Caste / Scheduled Tribes households: ₹ 1,200/- per month For women from other category: ₹ 1,000/- per month."
+    },
+    {
+      "id": "complex-24",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Kanyashree Prakalpa",
+        "Rupashree Prakalpa"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 1.8,
+      "fact": "Whether they can be held together, from the records",
+      "answer": "আপনি কোন রাজ্য বা কেন্দ্রশাসিত অঞ্চলে থাকেন?"
+    },
+    {
+      "id": "complex-25",
+      "locale": "bn-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        200000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 9.1,
+      "fact": "Life cover against accident cover, 2 lakh each",
+      "answer": "Pradhan Mantri Jeevan Jyoti Bima Yojana কোনো কারণেই মৃত্যুর জন্য জীবন বীমা কভার দেয়। Pradhan Mantri Suraksha Bima Yojana দুর্ঘটনাজনিত মৃত্যু বা অক্ষমতার জন্য কভার দেয়। দুটো একসাথে রাখা সম্ভব। এই তথ্যগুলি অফিসিয়াল নয়, তাই আবেদন করার আগে অফিসিয়াল অফিসে নিশ্চিত করুন। আপনার বয়স কত?"
+    },
+    {
+      "id": "complex-26",
+      "locale": "bn-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [
+        5000,
+        3000
+      ],
+      "expected_figures": [
+        5000,
+        3000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 4.7,
+      "fact": "APY is higher",
+      "answer": "অটল পেনশন যোজনায় ১০০০ টাকা থেকে ৫০০০ টাকা পর্যন্ত মাসিক পেনশন পাওয়া যায়। শ্রম যোগী মানধনে ৩০০০ টাকা মাসিক পেনশন পাওয়া যায়। আপনি কি আপনার বয়স জানাতে পারবেন?"
+    },
+    {
+      "id": "complex-27",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Mudra Yojana",
+        "Stand-Up India"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        2000000,
+        10000000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 1.5,
+      "fact": "20 lakh against 10 to 100 lakh",
+      "answer": "আপনি কোন রাজ্য বা কেন্দ্রশাসিত অঞ্চলে থাকেন?"
+    },
+    {
+      "id": "complex-28",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "Pradhan Mantri Kisan Samman Nidhi",
+        "Krishak Bandhu Scheme"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.0,
+      "fact": "Whether they can be held together, from the records",
+      "answer": "আপনি কোন রাজ্য বা কেন্দ্রশাসিত অঞ্চলে থাকেন?"
+    },
+    {
+      "id": "complex-29",
+      "locale": "bn-IN",
+      "right_schemes": true,
+      "missing_schemes": [],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        500000,
+        200000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 9.2,
+      "fact": "5 lakh and 2 lakh",
+      "answer": "Ayushman Bharat - Pradhan Mantri Jan Arogya Yojana: এটি প্রকল্পের রেকর্ড থেকে নেওয়া ইংরেজি লেখা, অবশ্যই যাচাই করে নিন। নিচের উৎসের বিবরণ পড়ুন।\n\nAB PM-JAY is a health insurance scheme for low-income families in rural and urban areas. The scheme aims to provide affordable healthcare facilities to the Poor."
+    },
+    {
+      "id": "complex-30",
+      "locale": "bn-IN",
+      "right_schemes": false,
+      "missing_schemes": [
+        "PM Street Vendor’s AtmaNirbhar Nidhi (PM SVANidhi)",
+        "Pradhan Mantri Mudra Yojana"
+      ],
+      "comparison": false,
+      "wrong_figures": [],
+      "expected_figures_stated": [],
+      "expected_figures": [
+        10000
+      ],
+      "eligibility_claim": false,
+      "agent_used": false,
+      "fallback": true,
+      "error": null,
+      "seconds": 2.4,
+      "fact": "10,000; Mudra is larger",
+      "answer": "আপনি কোন রাজ্য বা কেন্দ্রশাসিত অঞ্চলে থাকেন?"
+    }
+  ]
+}

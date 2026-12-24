@@ -376,6 +376,8 @@ _ENGLISH_CUES: tuple[tuple[int, str], ...] = (
     (3, r"\b(?:now|currently|presently)\s+(?:\w+\s+)?(?:live|lives|living|reside|resides|residing|stay|staying|settled|based)\b"),
     (3, r"\b(?:moved|shifted|relocated|migrated)\s+to\b"),
     (2, r"\b(?:live|lives|living|reside|resides|residing|resident|stay|staying|domicile|native|settled|based)\b"),
+    # A student or worker may be away from home; a farmer "in" a state lives there.
+    (1, r"\b(?:i am|i'm)\s+an?\s+(?:[\w-]+\s+){0,2}?farmer\s+(?:in|of)\b"),
     (1, r"(?:\b(?:i am|i'm|we are|i come|i hail|belong|belonging)\b[^.?!]{0,40}?\bfrom\b|^from\b|\bbelong\s+to\b)"),
 )
 _QUESTION_START = re.compile(

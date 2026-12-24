@@ -28,6 +28,8 @@ TRIGRAM_RARE_TERM_SCHEMES = 3
 # (thanks) to "dhan", so short words are left to exact matching and longer ones must be closer.
 TRIGRAM_LONE_WORD_FLOOR = 0.35
 TRIGRAM_LONE_WORD_LENGTH = 5
+# A word in more names than this does not tell one scheme from another.
+DISTINCTIVE_TERM_SCHEMES = 30
 # A name of this many words is a name even when all of them are common.
 LONG_NAME_WORDS = 5
 _BRACKETED_PATTERN = re.compile(r"[\(\[]([^()\[\]]*)[\)\]]")
@@ -154,6 +156,18 @@ class SchemeNameIndex:
                 if found or scheme_id is None:
                     return None
                 return SchemeNameMatch(scheme_id, self._names[scheme_id], 1.0)
+        return None
+
+    def distinctive_match(self, query: str) -> SchemeNameMatch | None:
+        """A confident match resting on a word that few scheme names carry."""
+
+        terms = set(query_terms(latin_name_query(query) or query, for_name=True)) - SECTION_TERMS - {"pm", "cm"}
+        rare = {term for term in terms if 0 < len(self._postings.get(term, ())) <= DISTINCTIVE_TERM_SCHEMES}
+        if not rare:
+            return None
+        for item in self.match(query, limit=1):
+            if item.score >= CONFIDENT_NAME_SCORE and rare & self._terms[item.scheme_id]:
+                return item
         return None
 
     def _weight(self, terms: Iterable[str]) -> float:

@@ -49,6 +49,7 @@ from api_contracts import (
     SupportedLocale,
     encode_sse,
     before_you_apply_result,
+    comparison_result,
     eligibility_result,
     final_response_text,
     localized_error,
@@ -196,6 +197,7 @@ orchestrator = BoundedOrchestrator(
     search.service,
     checkpointer=checkpoint_saver,
     router_model=models.router_llm,
+    agent_enabled=os.getenv("AGENT_ENABLED", "").strip().lower() not in {"0", "false", "off", "no"},
     **models.fallback_options,
 )
 
@@ -380,7 +382,6 @@ async def restore_conversation(
 
 # Each graph node that takes noticeable time announces itself to the client.
 _NODE_STATUS_STAGES: dict[str, StatusStage] = {
-    "route": "searching",
     "retrieve": "checking",
     "assess": "writing",
     "application": "writing",
@@ -472,8 +473,12 @@ async def chat_endpoint(
                         request_id=body.request_id,
                     ),
                     config=config,
-                    stream_mode=["updates", "values"],
+                    stream_mode=["updates", "values", "custom"],
                 ):
+                    # The agent reports each tool run from inside its one node.
+                    if mode == "custom":
+                        yield encode_sse("status", {"run_id": run_id, **chunk})
+                        continue
                     if mode == "values":
                         result = chunk
                         continue
@@ -505,6 +510,9 @@ async def chat_endpoint(
             card = before_you_apply_result(orchestrator.before_you_apply(result))
             if card is not None:
                 structured_result["before_you_apply"] = card
+            comparison = comparison_result(result.get("comparison"))
+            if comparison is not None:
+                structured_result["comparison"] = comparison
             await conversation_store.acomplete_turn(
                 conversation_id=identity.conversation_id,
                 owner_id=identity.owner_id,

@@ -60,64 +60,90 @@ LOCALE_NAMES: Mapping[SupportedLocale, str] = {
     SupportedLocale.ASSAMESE: "Assamese",
 }
 
-StatusStage = Literal["searching", "checking", "writing"]
+StatusStage = Literal["reading", "searching", "checking", "writing"]
 
 _STATUS_MESSAGES: Mapping[SupportedLocale, Mapping[StatusStage, str]] = {
     SupportedLocale.ENGLISH: {
+        "reading": "Reading your question.",
         "searching": "Searching scheme evidence.",
         "checking": "Checking the eligibility rules.",
         "writing": "Writing your answer.",
     },
     SupportedLocale.HINDI: {
+        "reading": "आपका सवाल पढ़ा जा रहा है।",
         "searching": "योजना की जानकारी खोजी जा रही है।",
         "checking": "पात्रता के नियम जाँचे जा रहे हैं।",
         "writing": "आपका उत्तर लिखा जा रहा है।",
     },
     SupportedLocale.BENGALI: {
+        "reading": "আপনার প্রশ্নটি পড়া হচ্ছে।",
         "searching": "প্রকল্পের তথ্য খোঁজা হচ্ছে।",
         "checking": "যোগ্যতার নিয়ম যাচাই করা হচ্ছে।",
         "writing": "আপনার উত্তর লেখা হচ্ছে।",
     },
     SupportedLocale.TAMIL: {
+        "reading": "உங்கள் கேள்வி படிக்கப்படுகிறது.",
         "searching": "திட்ட ஆதாரங்கள் தேடப்படுகின்றன.",
         "checking": "தகுதி விதிகள் சரிபார்க்கப்படுகின்றன.",
         "writing": "உங்கள் பதில் எழுதப்படுகிறது.",
     },
     SupportedLocale.TELUGU: {
+        "reading": "మీ ప్రశ్నను చదువుతోంది.",
         "searching": "పథకం ఆధారాలను వెతుకుతోంది.",
         "checking": "అర్హత నియమాలను తనిఖీ చేస్తోంది.",
         "writing": "మీ సమాధానం రాస్తోంది.",
     },
     SupportedLocale.MARATHI: {
+        "reading": "तुमचा प्रश्न वाचत आहे.",
         "searching": "योजनेची माहिती शोधत आहे.",
         "checking": "पात्रतेचे नियम तपासत आहे.",
         "writing": "तुमचे उत्तर लिहित आहे.",
     },
     SupportedLocale.GUJARATI: {
+        "reading": "તમારો પ્રશ્ન વંચાઈ રહ્યો છે.",
         "searching": "યોજનાની માહિતી શોધાઈ રહી છે.",
         "checking": "પાત્રતાના નિયમો ચકાસાઈ રહ્યા છે.",
         "writing": "તમારો જવાબ લખાઈ રહ્યો છે.",
     },
     SupportedLocale.MALAYALAM: {
+        "reading": "നിങ്ങളുടെ ചോദ്യം വായിക്കുന്നു.",
         "searching": "പദ്ധതിയുടെ തെളിവുകൾ തിരയുന്നു.",
         "checking": "യോഗ്യതാ നിയമങ്ങൾ പരിശോധിക്കുന്നു.",
         "writing": "നിങ്ങളുടെ മറുപടി എഴുതുന്നു.",
     },
     SupportedLocale.PUNJABI: {
+        "reading": "ਤੁਹਾਡਾ ਸਵਾਲ ਪੜ੍ਹਿਆ ਜਾ ਰਿਹਾ ਹੈ।",
         "searching": "ਯੋਜਨਾ ਦੀ ਜਾਣਕਾਰੀ ਲੱਭੀ ਜਾ ਰਹੀ ਹੈ।",
         "checking": "ਯੋਗਤਾ ਦੇ ਨਿਯਮ ਜਾਂਚੇ ਜਾ ਰਹੇ ਹਨ।",
         "writing": "ਤੁਹਾਡਾ ਜਵਾਬ ਲਿਖਿਆ ਜਾ ਰਿਹਾ ਹੈ।",
     },
     SupportedLocale.ODIA: {
+        "reading": "ଆପଣଙ୍କ ପ୍ରଶ୍ନ ପଢ଼ାଯାଉଛି।",
         "searching": "ଯୋଜନାର ତଥ୍ୟ ଖୋଜାଯାଉଛି।",
         "checking": "ଯୋଗ୍ୟତା ନିୟମ ଯାଞ୍ଚ କରାଯାଉଛି।",
         "writing": "ଆପଣଙ୍କ ଉତ୍ତର ଲେଖାଯାଉଛି।",
     },
     SupportedLocale.ASSAMESE: {
+        "reading": "আপোনাৰ প্ৰশ্নটো পঢ়া হৈছে।",
         "searching": "আঁচনিৰ তথ্য বিচৰা হৈছে।",
         "checking": "যোগ্যতাৰ নিয়ম পৰীক্ষা কৰা হৈছে।",
         "writing": "আপোনাৰ উত্তৰ লিখা হৈছে।",
     },
+}
+
+AgentStep = Literal["search", "read", "check"]
+_AGENT_STATUS: Mapping[SupportedLocale, tuple[str, str, str]] = {
+    SupportedLocale.ENGLISH: ("Searching schemes.", "Reading {name}.", "Checking your details against {name}."),
+    SupportedLocale.HINDI: ("योजनाएँ खोजी जा रही हैं।", "{name} पढ़ी जा रही है।", "{name} के नियमों से आपका विवरण मिलाया जा रहा है।"),
+    SupportedLocale.BENGALI: ("প্রকল্প খোঁজা হচ্ছে।", "{name} পড়া হচ্ছে।", "{name} এর নিয়মের সঙ্গে আপনার তথ্য মেলানো হচ্ছে।"),
+    SupportedLocale.TAMIL: ("திட்டங்கள் தேடப்படுகின்றன.", "{name} படிக்கப்படுகிறது.", "உங்கள் விவரங்கள் {name} விதிகளுடன் சரிபார்க்கப்படுகின்றன."),
+    SupportedLocale.TELUGU: ("పథకాలను వెతుకుతోంది.", "{name} చదువుతోంది.", "మీ వివరాలను {name} నియమాలతో సరిపోల్చుతోంది."),
+    SupportedLocale.MARATHI: ("योजना शोधत आहे.", "{name} वाचत आहे.", "तुमची माहिती {name} च्या नियमांशी तपासत आहे."),
+    SupportedLocale.GUJARATI: ("યોજનાઓ શોધાઈ રહી છે.", "{name} વંચાઈ રહી છે.", "તમારી વિગતો {name} ના નિયમો સાથે ચકાસાઈ રહી છે."),
+    SupportedLocale.MALAYALAM: ("പദ്ധതികൾ തിരയുന്നു.", "{name} വായിക്കുന്നു.", "നിങ്ങളുടെ വിവരങ്ങൾ {name} നിയമങ്ങളുമായി ഒത്തുനോക്കുന്നു."),
+    SupportedLocale.PUNJABI: ("ਯੋਜਨਾਵਾਂ ਲੱਭੀਆਂ ਜਾ ਰਹੀਆਂ ਹਨ।", "{name} ਪੜ੍ਹੀ ਜਾ ਰਹੀ ਹੈ।", "ਤੁਹਾਡੇ ਵੇਰਵੇ {name} ਦੇ ਨਿਯਮਾਂ ਨਾਲ ਜਾਂਚੇ ਜਾ ਰਹੇ ਹਨ।"),
+    SupportedLocale.ODIA: ("ଯୋଜନା ଖୋଜାଯାଉଛି।", "{name} ପଢ଼ାଯାଉଛି।", "ଆପଣଙ୍କ ବିବରଣୀ {name} ନିୟମ ସହ ଯାଞ୍ଚ କରାଯାଉଛି।"),
+    SupportedLocale.ASSAMESE: ("আঁচনি বিচৰা হৈছে।", "{name} পঢ়া হৈছে।", "আপোনাৰ তথ্য {name} ৰ নিয়মৰ লগত মিলাই চোৱা হৈছে।"),
 }
 
 _ERROR_MESSAGES: Mapping[SupportedLocale, str] = {
@@ -141,6 +167,7 @@ MAX_CRITERIA = 100
 MAX_QUOTES = 5
 MAX_QUOTE_CHARS = 300
 MAX_DOCUMENTS = 25
+MAX_COMPARED_SCHEMES = 3
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 SSEEventName = Literal["status", "token", "sources", "result", "error", "done"]
 _SSE_EVENT_NAMES = frozenset(
@@ -198,8 +225,12 @@ def locale_instruction(locale: SupportedLocale) -> str:
     )
 
 
-def localized_status(locale: SupportedLocale, stage: StatusStage = "searching") -> str:
+def localized_status(locale: SupportedLocale, stage: StatusStage = "reading") -> str:
     return _STATUS_MESSAGES[locale][stage]
+
+
+def agent_status(locale: SupportedLocale, step: AgentStep, name: str = "") -> str:
+    return _AGENT_STATUS[locale][("search", "read", "check").index(step)].format(name=name)
 
 
 def localized_error(locale: SupportedLocale) -> str:
@@ -374,6 +405,28 @@ def before_you_apply_result(card: object) -> dict[str, object] | None:
             return None
         result[key] = list(values)
     return result
+
+
+def comparison_result(value: object) -> dict[str, object] | None:
+    schemes = value.get("schemes") if isinstance(value, Mapping) else None
+    if not isinstance(schemes, list) or not 2 <= len(schemes) <= MAX_COMPARED_SCHEMES:
+        return None
+    result = []
+    for item in schemes:
+        if not (
+            isinstance(item, Mapping)
+            and all(isinstance(item.get(key), str) for key in ("scheme_id", "scheme_name"))
+            and item.get("level") in ("likely", "possible", "unknown", "unlikely")
+            and all(item.get(key) is None or isinstance(item.get(key), str) for key in ("reason", "amount", "warning"))
+        ):
+            return None
+        card = item.get("before_you_apply")
+        result.append({
+            **{key: item.get(key) for key in ("scheme_id", "scheme_name", "level", "reason", "amount", "warning")},
+            "before_you_apply": before_you_apply_result(card),
+            "myscheme_url": _web_address(item.get("myscheme_url")),
+        })
+    return {"schemes": result}
 
 
 def application_result(result: Mapping[str, Any]) -> dict[str, object] | None:
