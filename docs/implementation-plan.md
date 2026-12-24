@@ -44,7 +44,7 @@ flowchart LR
     RET --> IDX[(Local Chroma index)]
     API --> STT[Sarvam speech-to-text]
     AGENT --> MEM[In-process MemorySaver]
-    API --> CHAT[(Firestore chat array)]
+    API --> CHAT[(SQLite chat store)]
 ```
 
 The main gaps are:
@@ -55,7 +55,7 @@ The main gaps are:
 - language selection is sent by the client but ignored by the chat request model;
 - conversation IDs are predictable and are not bound to an owner;
 - active graph state is held only in process memory;
-- external HTTP and Firestore operations can block async request handling;
+- external HTTP operations can block async request handling;
 - streaming is unstructured plain text and cannot safely carry citations or workflow
   state;
 - privacy, retention, observability, automated testing, and production configuration
@@ -275,7 +275,7 @@ backend/
     domain/              # Scheme, profile, evidence, and eligibility models
     services/            # Retrieval, eligibility, conversation, and privacy logic
     workflows/           # Typed LangGraph state, nodes, and routing
-    integrations/        # Groq, Sarvam, Firestore, and search adapters
+    integrations/        # Groq, Sarvam, and search adapters
   tests/
     unit/
     integration/
@@ -332,7 +332,7 @@ gate; it does not defer testing until the end.
 
 ### Integration tests
 
-- FastAPI with mocked model, speech, Firestore, and retrieval providers;
+- FastAPI with mocked model, speech, and retrieval providers;
 - streaming completion, disconnect, cancellation, retry, and idempotency;
 - conversation isolation and restart recovery;
 - versioned index build, canary evaluation, and non-destructive activation.

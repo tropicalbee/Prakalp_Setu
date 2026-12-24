@@ -6,14 +6,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-// Playwright uses an isolated profile and database for each run.
+// Playwright uses an isolated profile and database for each run. The model is a local fake
+// and the other providers get unusable settings, so nothing real is contacted.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const artifactDirectory = path.join(
-  process.env.BROWSER_TEST_DIR || path.join(root, 'data'),
+  process.env.BROWSER_TEST_DIR || path.join(root, '.scratch', 'browser'),
   `browser-memory-${Date.now()}`,
 );
 const api = 'http://localhost:8000';
 const ui = 'http://localhost:5173';
+const fakeGroq = 'http://127.0.0.1:8787';
+const python = path.join(root, '.venv', 'Scripts', 'python.exe');
 const ownedProcesses = [];
 let backend;
 let browserContext;
@@ -61,11 +64,17 @@ const waitForService = async (process, url) => waitFor(async () => {
 }, `service ${new URL(url).port}`, 120_000);
 
 const startBackend = async () => {
-  backend = start(path.join(root, '.venv', 'Scripts', 'python.exe'), [
+  backend = start(python, [
     '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', '8000',
   ], root, {
     HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
     CONVERSATION_DB_PATH: path.join(artifactDirectory, 'conversations.sqlite3'),
+    // The app's .env never overrides variables that are already set.
+    GROQ_API_KEY: 'offline-test', GROQ_API_BASE: fakeGroq, GROQ_BASE_URL: fakeGroq,
+    SARVAM_API_KEY: 'offline-test',
+    MODEL_PROVIDERS: 'groq', NVIDIA_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '',
+    LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false',
+    NO_PROXY: '127.0.0.1,localhost',
   });
   await waitForService(backend, `${api}/openapi.json`);
 };
@@ -157,9 +166,11 @@ const verifyApiMemory = async () => {
 try {
   assert.equal(await responds(`${api}/openapi.json`), false, 'Port 8000 is in use; stop the existing test server first.');
   assert.equal(await responds(ui), false, 'Port 5173 is in use; stop the existing test server first.');
+  assert.equal(await responds(fakeGroq), false, 'Port 8787 is in use; stop the existing fake model first.');
   await mkdir(artifactDirectory, { recursive: true });
+  await waitForService(start(python, [path.join(root, 'tests', 'fake_groq.py'), 'normal', '--port', '8787']), fakeGroq);
   await startBackend();
-  console.log('PASS: backend started with the real configured index and model client');
+  console.log('PASS: backend started with the real configured index and a local fake model');
   if (process.argv.includes('--api-only')) {
     await verifyApiMemory();
   } else {
@@ -173,6 +184,8 @@ try {
     headless: true, viewport: { width: 1280, height: 900 },
   });
   page = await browserContext.newPage();
+  // Headless Chromium still speaks through the computer's real speakers.
+  await page.addInitScript(() => { SpeechSynthesis.prototype.speak = () => {}; });
   const pageErrors = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
   await page.goto(ui);
