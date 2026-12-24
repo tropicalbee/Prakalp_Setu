@@ -138,6 +138,9 @@ _OPAQUE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,128}$")
 _CHUNK_HEADER_PATTERN = re.compile(r"\AScheme Name:[^\n]*\n(?:[^\n]*\n){3}")
 MAX_SOURCE_EXCERPT_CHARS = 700
 MAX_CRITERIA = 100
+MAX_QUOTES = 5
+MAX_QUOTE_CHARS = 300
+MAX_DOCUMENTS = 25
 _REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 SSEEventName = Literal["status", "token", "sources", "result", "error", "done"]
 _SSE_EVENT_NAMES = frozenset(
@@ -342,6 +345,35 @@ def eligibility_result(result: Mapping[str, Any]) -> dict[str, object] | None:
     if len(criteria) > MAX_CRITERIA:
         copied["criteria"] = sorted(copied["criteria"], key=_criterion_rank)[:MAX_CRITERIA]
     return copied
+
+
+def before_you_apply_result(card: object) -> dict[str, object] | None:
+    if not isinstance(card, Mapping):
+        return None
+    if not all(isinstance(card.get(key), str) for key in ("scheme_id", "scheme_name", "myscheme_url")):
+        return None
+    result: dict[str, object] = {
+        "scheme_id": card["scheme_id"],
+        "scheme_name": card["scheme_name"],
+        "myscheme_url": _web_address(card["myscheme_url"]),
+    }
+    for group in ("cannot_apply", "cannot_combine", "deadlines"):
+        quotes = card.get(group)
+        if not isinstance(quotes, list) or len(quotes) > MAX_QUOTES or not all(
+            isinstance(item, Mapping)
+            and isinstance(item.get("quote"), str)
+            and len(item["quote"]) <= MAX_QUOTE_CHARS
+            and isinstance(item.get("section"), str)
+            for item in quotes
+        ):
+            return None
+        result[group] = [{"quote": item["quote"], "section": item["section"]} for item in quotes]
+    for key, limit in (("documents", MAX_DOCUMENTS), ("incomplete", 4)):
+        values = card.get(key)
+        if not isinstance(values, list) or len(values) > limit or not all(isinstance(item, str) for item in values):
+            return None
+        result[key] = list(values)
+    return result
 
 
 def application_result(result: Mapping[str, Any]) -> dict[str, object] | None:

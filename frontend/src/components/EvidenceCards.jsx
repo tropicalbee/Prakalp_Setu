@@ -14,7 +14,7 @@ const visibleSources = (sources) => {
   }).slice(0, MAX_VISIBLE_SOURCES);
 };
 
-const SourceLink = ({ href, label }) => (
+export const SourceLink = ({ href, label }) => (
   <a
     href={href}
     target="_blank"

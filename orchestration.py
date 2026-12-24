@@ -21,6 +21,7 @@ from application_assistance import (
     prepare_application_assistance,
     resume_application_assistance,
 )
+from before_you_apply import MAX_SECTION_CHUNKS, SECTIONS, build_before_you_apply
 from eligibility import (
     EligibilityAssessment,
     FactKey,
@@ -105,6 +106,7 @@ DEFAULT_RETRY_AFTER_SECONDS = 30.0
 MAX_RETRY_AFTER_SECONDS = 600.0
 # Eligibility and exclusion text is read whole; a dropped condition can flip a result.
 RULE_CHUNKS_PER_SECTION = 12
+SINGLE_SCHEME_INTENTS = frozenset({"scheme_explanation", "eligibility_navigation", "application_help"})
 _SUPPORT_NEED = "support_need"
 _CHAT_INTENTS = frozenset({"greeting", "out_of_scope"})
 MAX_CHAT_MESSAGES = 6
@@ -481,6 +483,17 @@ class BoundedOrchestrator:
             return []
         options = {"per_section": per_section} if per_section else {}
         return [item.to_dict() for item in load_sections(scheme_id, sections=sections, **options)]
+
+    def before_you_apply(self, state: Mapping[str, object]) -> dict[str, object] | None:
+        """The record's own warnings for an answer about one scheme; never sent to the model."""
+
+        evidence = state.get("evidence")
+        if state.get("intent") not in SINGLE_SCHEME_INTENTS or not evidence:
+            return None
+        return build_before_you_apply(
+            self._scheme_sections(str(evidence[0].get("scheme_id", "")), SECTIONS, MAX_SECTION_CHUNKS),
+            evidence[0].get("required_documents") or (),
+        )
 
     async def _invoke(
         self,

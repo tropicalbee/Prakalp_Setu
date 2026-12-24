@@ -36,6 +36,32 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python -m unittest discover -s tests -v
 
+  proofs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build the Lean rules and check the proofs
+        uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the one package the rules need
+        run: python -m pip install "$(grep '^pydantic==' requirements.txt)"
+
+      - name: Compare the Python rules with the proved ones
+        run: |
+          python tests/lean_agreement.py generate cases.txt --seed "$GITHUB_RUN_NUMBER"
+          (cd lean && lake exe check) < cases.txt > results.txt
+          python tests/lean_agreement.py compare cases.txt results.txt
+
   frontend:
     runs-on: ubuntu-latest
     timeout-minutes: 15

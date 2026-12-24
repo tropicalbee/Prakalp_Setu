@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 
 import { latestChecklistIndex, setItemCompleted } from './checklist.js';
 import { retryDelay, retryUntilSuccess } from './connection.js';
+import { coversExclusions } from './beforeYouApply.js';
 import { stringsFor, translations } from './i18n.js';
 import {
   canSpeak, detectInputLocale, loadVoices, plainTextForDisplay, plainTextForSpeech,
@@ -127,4 +128,21 @@ test('old tick messages are hidden from history and redaction stays noted', () =
 test('unknown locales fall back to English strings', () => {
   assert.equal(stringsFor(undefined), translations.English);
   assert.equal(stringsFor('mr-IN'), translations.Marathi);
+});
+
+test('exclusions move to the before-you-apply card only when it shows them for the same scheme', () => {
+  const card = { scheme_id: 's1', cannot_apply: [{ quote: 'x', section: 'exclusions' }] };
+  assert.equal(coversExclusions(card, { scheme_id: 's1' }), true);
+  assert.equal(coversExclusions(card, { scheme_id: 's2' }), false);
+  assert.equal(coversExclusions({ ...card, cannot_apply: [] }, { scheme_id: 's1' }), false);
+  assert.equal(coversExclusions(undefined, { scheme_id: 's1' }), false);
+});
+
+test('a stored turn shows its before-you-apply card again, and older turns still load', () => {
+  const turn = (result) => ({
+    request_id: 'r', status: 'completed', user_message: 'hi', assistant_message: 'ok', result,
+  });
+  const card = { scheme_id: 's1' };
+  assert.deepEqual(messagesFromHistory([turn({ before_you_apply: card })])[1].beforeYouApply, card);
+  assert.equal(messagesFromHistory([turn(undefined)])[1].beforeYouApply, undefined);
 });

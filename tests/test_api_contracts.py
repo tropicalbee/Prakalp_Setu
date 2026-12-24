@@ -4,9 +4,11 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from before_you_apply import build_before_you_apply
 from api_contracts import (
     AnonymousSessionRequest,
     application_result,
+    before_you_apply_result,
     ChatRequest,
     StorageConsent,
     SupportedLocale,
@@ -24,6 +26,27 @@ from api_contracts import (
 class FakeMessage:
     type: str
     content: object
+
+
+class BeforeYouApplyContractTests(unittest.TestCase):
+    def test_a_built_card_passes_and_a_malformed_one_is_dropped(self) -> None:
+        card = build_before_you_apply(
+            [{"scheme_id": "s1", "scheme_name": "S", "myscheme_url": "javascript:alert(1)",
+              "section": "exclusions", "supporting_text": "Government employees are not eligible."}],
+            ["Income certificate"],
+        )
+        result = before_you_apply_result(card)
+        self.assertEqual(result["cannot_apply"][0]["quote"], "Government employees are not eligible.")
+        self.assertEqual(result["documents"], ["Income certificate"])
+        self.assertIsNone(result["myscheme_url"])
+        for broken in (
+            None,
+            {**card, "deadlines": None},
+            {**card, "cannot_apply": [{"quote": "x" * 301, "section": "exclusions"}]},
+            {**card, "cannot_apply": card["cannot_apply"] * 6},
+            {**card, "documents": ["d"] * 26},
+        ):
+            self.assertIsNone(before_you_apply_result(broken))
 
 
 class ChatRequestContractTests(unittest.TestCase):

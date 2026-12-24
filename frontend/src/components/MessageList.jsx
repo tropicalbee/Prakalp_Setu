@@ -2,7 +2,9 @@ import { useEffect, useRef } from 'react';
 import { latestChecklistIndex } from '../checklist.js';
 import { plainTextForDisplay } from '../language.js';
 import { splitLinks } from '../links.js';
+import { coversExclusions } from '../beforeYouApply.js';
 import ApplicationChecklist from './ApplicationChecklist.jsx';
+import BeforeYouApply from './BeforeYouApply.jsx';
 import BotAvatar from './BotAvatar.jsx';
 import EligibilityCard from './EligibilityCard.jsx';
 import EvidenceCards from './EvidenceCards.jsx';
@@ -25,7 +27,8 @@ const MessageDetails = ({ message, onToggle, disabled, t, locale }) => {
   const hasEligibility = Boolean(message.eligibility);
   const hasApplication = Boolean(message.application?.checklist);
   const hasSources = Array.isArray(message.sources) && message.sources.length > 0;
-  if (!hasEligibility && !hasApplication && !hasSources) return null;
+  const hasCard = Boolean(message.beforeYouApply);
+  if (!hasEligibility && !hasApplication && !hasSources && !hasCard) return null;
 
   return (
     <details className="mt-3 text-sm">
@@ -36,7 +39,12 @@ const MessageDetails = ({ message, onToggle, disabled, t, locale }) => {
         {locale !== 'en-IN' && (hasEligibility || hasSources) && (
           <p className="text-xs text-gray-600">{t.quotedInEnglish}</p>
         )}
-        <EligibilityCard assessment={message.eligibility} t={t} />
+        <EligibilityCard
+          assessment={message.eligibility}
+          t={t}
+          hideExclusions={coversExclusions(message.beforeYouApply, message.eligibility)}
+        />
+        <BeforeYouApply card={message.beforeYouApply} t={t} />
         <ApplicationChecklist
           assistance={message.application}
           disabled={disabled}
@@ -54,6 +62,7 @@ const hasVisibleMessageContent = (message) => (
   || Boolean(message.content)
   || Boolean(message.eligibility)
   || Boolean(message.application?.checklist)
+  || Boolean(message.beforeYouApply)
   || (Array.isArray(message.sources) && message.sources.length > 0)
   || Boolean(message.retryText)
 );
@@ -70,7 +79,7 @@ export default function MessageList({
   useEffect(() => {
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     chatEndRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [messages.length, last?.content, last?.sources, last?.eligibility, isTyping]);
+  }, [messages.length, last?.content, last?.sources, last?.eligibility, last?.beforeYouApply, isTyping]);
 
   return (
     <div className="space-y-6 sm:space-y-8" role="log" aria-live="polite">

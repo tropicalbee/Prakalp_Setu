@@ -19,11 +19,12 @@ const streamOf = (...parts) => {
 
 test('keeps eligibility and checklist data from the same result event', async () => {
   const result = await consumeSseStream(
-    streamOf('event: result\ndata: {"eligibility":{"level":"possible"},"application":{"checklist":{"items":[]}}}\n\n'),
+    streamOf('event: result\ndata: {"eligibility":{"level":"possible"},"application":{"checklist":{"items":[]}},"before_you_apply":{"scheme_id":"s1"}}\n\n'),
     () => {},
   );
 
   assert.equal(result.eligibility.level, 'possible');
+  assert.equal(result.beforeYouApply.scheme_id, 's1');
   assert.deepEqual(result.application.checklist.items, []);
 });
 

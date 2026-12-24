@@ -48,6 +48,7 @@ from api_contracts import (
     StatusStage,
     SupportedLocale,
     encode_sse,
+    before_you_apply_result,
     eligibility_result,
     final_response_text,
     localized_error,
@@ -501,6 +502,9 @@ async def chat_endpoint(
                 application = application_result(result)
                 if application is not None:
                     structured_result["application"] = application
+            card = before_you_apply_result(orchestrator.before_you_apply(result))
+            if card is not None:
+                structured_result["before_you_apply"] = card
             await conversation_store.acomplete_turn(
                 conversation_id=identity.conversation_id,
                 owner_id=identity.owner_id,

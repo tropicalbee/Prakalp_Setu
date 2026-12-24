@@ -89,6 +89,7 @@ export const messagesFromHistory = (
       sources: turn.sources || [],
       eligibility: turn.result?.eligibility,
       application: turn.result?.application,
+      beforeYouApply: turn.result?.before_you_apply,
       redacted: turn.user_message.includes('REDACTED]'),
     });
   } else {
