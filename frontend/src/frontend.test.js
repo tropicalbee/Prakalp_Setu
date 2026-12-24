@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { latestChecklistIndex, setItemCompleted } from './checklist.js';
 import { retryDelay, retryUntilSuccess } from './connection.js';
 import { coversExclusions } from './beforeYouApply.js';
+import { schemeEntries, splitClosingQuestion } from './comparison.js';
 import { stringsFor, translations } from './i18n.js';
 import {
   canSpeak, detectInputLocale, loadVoices, plainTextForDisplay, plainTextForSpeech,
@@ -138,6 +139,38 @@ test('exclusions move to the before-you-apply card only when it shows them for t
   assert.equal(coversExclusions(undefined, { scheme_id: 's1' }), false);
 });
 
+test('every language has the same strings, and unknown does not read as a bad result', () => {
+  const shape = (value) => (typeof value === 'object'
+    ? Object.entries(value).map(([key, inner]) => `${key}:${shape(inner)}`).sort().join()
+    : (String(value).match(/\{\w+\}/g) || []).join());
+  for (const [language, strings] of Object.entries(translations)) {
+    assert.equal(shape(strings), shape(translations.English), language);
+    assert.notEqual(strings.levels.unknown, strings.statuses.unknown, language);
+  }
+});
+
+test('schemes come from the comparison, else from the older eligibility and card fields', () => {
+  const groups = { cannot_apply: [], cannot_combine: [], deadlines: [], documents: [] };
+  const card = { scheme_id: 's1', scheme_name: 'One', ...groups };
+  const eligibility = { scheme_id: 's1', scheme_name: 'One', criteria: [] };
+  const schemes = [{ scheme_id: 'a', scheme_name: 'A' }, { scheme_id: 'b', scheme_name: 'B' }];
+  assert.deepEqual(schemeEntries({ comparison: { schemes }, eligibility }), schemes);
+  assert.deepEqual(schemeEntries({ comparison: null, eligibility, beforeYouApply: card }), [
+    { scheme_id: 's1', scheme_name: 'One', level: 'unknown', before_you_apply: card },
+  ]);
+  assert.equal(schemeEntries({ comparison: { schemes: [null] }, eligibility }).length, 1);
+  const other = schemeEntries({ eligibility, beforeYouApply: { ...card, scheme_id: 's2' } });
+  assert.deepEqual(other.map((scheme) => [scheme.scheme_id, scheme.level]), [['s1', 'unknown'], ['s2', null]]);
+  assert.deepEqual(schemeEntries({}), []);
+});
+
+test('a closing question is split off without cutting at an amount', () => {
+  assert.deepEqual(splitClosingQuestion('One pays more. What is your income?'), ['One pays more.', 'What is your income?']);
+  assert.deepEqual(splitClosingQuestion('Noted.\n\nIs it under Rs. 5,000?'), ['Noted.', 'Is it under Rs. 5,000?']);
+  assert.deepEqual(splitClosingQuestion('Why? Because.'), ['Why? Because.', '']);
+  assert.deepEqual(splitClosingQuestion('आप कहाँ रहते हैं?'), ['', 'आप कहाँ रहते हैं?']);
+});
+
 test('a stored turn shows its before-you-apply card again, and older turns still load', () => {
   const turn = (result) => ({
     request_id: 'r', status: 'completed', user_message: 'hi', assistant_message: 'ok', result,
@@ -145,4 +178,6 @@ test('a stored turn shows its before-you-apply card again, and older turns still
   const card = { scheme_id: 's1' };
   assert.deepEqual(messagesFromHistory([turn({ before_you_apply: card })])[1].beforeYouApply, card);
   assert.equal(messagesFromHistory([turn(undefined)])[1].beforeYouApply, undefined);
+  const comparison = { schemes: [] };
+  assert.deepEqual(messagesFromHistory([turn({ comparison })])[1].comparison, comparison);
 });

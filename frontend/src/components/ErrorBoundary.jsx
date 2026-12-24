@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import { stringsFor } from '../i18n.js';
 import { readSavedSession } from '../session.js';
+import TextButton from './TextButton.jsx';
 
 // Language state may be what failed, so the locale comes from storage.
 const savedStrings = () => {
@@ -22,15 +23,11 @@ export default class ErrorBoundary extends Component {
     if (!this.state.failed) return this.props.children;
     const t = savedStrings();
     return (
-      <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-4 p-6 text-center text-gray-800">
+      <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-2 p-6 text-center">
         <p>{t.crashed}</p>
-        <button
-          type="button"
-          onClick={() => window.location.reload()}
-          className="rounded-full border border-gray-300 px-4 py-2 text-sm font-medium hover:bg-gray-50"
-        >
+        <TextButton onClick={() => window.location.reload()} className="font-medium text-foreground underline">
           {t.reload}
-        </button>
+        </TextButton>
       </div>
     );
   }

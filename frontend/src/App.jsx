@@ -12,7 +12,7 @@ import Composer from './components/Composer.jsx';
 import Header from './components/Header.jsx';
 import MessageList from './components/MessageList.jsx';
 import RecoveryBanner from './components/RecoveryBanner.jsx';
-import Welcome from './components/Welcome.jsx';
+import { Examples, WelcomeHeading } from './components/Welcome.jsx';
 
 const DEFAULT_COOLDOWN_SECONDS = 60;
 
@@ -27,13 +27,14 @@ const newRequestId = () => {
 export default function App() {
   const [uiLanguage, setUiLanguage] = useState('English');
   const [apiLanguageCode, setApiLanguageCode] = useState('en-IN');
-  const [isAudioEnabled, setIsAudioEnabled] = useState(true);
+  const [isAudioEnabled, setIsAudioEnabled] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const [persistChat, setPersistChat] = useState(false);
 
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
-  const [statusText, setStatusText] = useState('');
+  const [steps, setSteps] = useState([]);
   const [cooldown, setCooldown] = useState(0);
   const [notice, setNotice] = useState('');
 
@@ -52,7 +53,7 @@ export default function App() {
     setPersistChat(issuedSession.storageConsent === 'persistent');
     setMessages(messagesFromHistory(turns, stringsFor(locale).interrupted));
     applyLocale(locale);
-    setIsAudioEnabled(saved?.audioEnabled ?? true);
+    setIsAudioEnabled(saved?.audioEnabled ?? false);
     const interrupted = turns.at(-1);
     if (interrupted && interrupted.status !== 'completed') {
       pendingRequestRef.current = { message: interrupted.user_message, requestId: interrupted.request_id, locale: interrupted.locale };
@@ -147,7 +148,6 @@ export default function App() {
   };
 
   const handleReset = async () => {
-    if (messages.length > 0 && !window.confirm(t.deleteConfirm)) return;
     stopSpeaking();
     discardRecording();
     chatAbortControllerRef.current?.abort();
@@ -175,8 +175,7 @@ export default function App() {
     resetToNewSession();
   };
 
-  const handlePersistenceChange = async (event) => {
-    const shouldPersist = event.target.checked;
+  const handlePersistenceChange = async (shouldPersist) => {
     if (messages.length > 0 || isBusy) return;
 
     // The box answers the click at once; the session swap happens behind it.
@@ -250,7 +249,8 @@ export default function App() {
     });
     setInputValue('');
     setIsTyping(true);
-    setStatusText('');
+    setSteps([]);
+    let requestSteps = [];
     const controller = new AbortController();
     chatAbortControllerRef.current = controller;
 
@@ -295,10 +295,14 @@ export default function App() {
         response,
         (eventName, payload, currentResult) => {
           if (eventName === 'status') {
-            setStatusText(typeof payload.message === 'string' ? payload.message : '');
+            const step = payload.message;
+            if (typeof step === 'string' && step && step !== requestSteps.at(-1)) {
+              requestSteps = [...requestSteps, step];
+              setSteps(requestSteps);
+            }
           } else if (eventName === 'token') {
             setIsTyping(false);
-            patchBot({ content: currentResult.text });
+            patchBot({ content: currentResult.text, steps: requestSteps });
           } else if (eventName === 'sources') {
             patchBot({ sources: currentResult.sources });
           } else if (eventName === 'result') {
@@ -306,6 +310,7 @@ export default function App() {
               eligibility: currentResult.eligibility,
               application: currentResult.application,
               beforeYouApply: currentResult.beforeYouApply,
+              comparison: currentResult.comparison,
               redacted: currentResult.redacted,
             });
           } else if (eventName === 'error') {
@@ -336,7 +341,7 @@ export default function App() {
       });
     } finally {
       setIsTyping(false);
-      setStatusText('');
+      setSteps([]);
       if (chatAbortControllerRef.current === controller) {
         chatAbortControllerRef.current = null;
       }
@@ -358,12 +363,15 @@ export default function App() {
       ? fillTemplate(t.cooldownPlaceholder, { seconds: cooldown })
       : !session ? t.startingSession : t.placeholder;
 
+  const isEmpty = messages.length === 0;
+
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-white font-sans text-[#0F172A] selection:bg-gray-100" data-busy={isBusy}>
+    <div className="flex h-dvh flex-col overflow-clip" data-busy={isBusy}>
 
       <Header
         t={t}
         locale={apiLanguageCode}
+        scrolled={scrolled && !isEmpty}
         hasMessages={messages.length > 0}
         persistChat={persistChat}
         persistLocked={messages.length > 0 || isBusy || isRecording || !session}
@@ -375,53 +383,67 @@ export default function App() {
         onLocaleChange={handleLanguageChange}
       />
 
-      {/* CHAT AREA */}
-      <main className="w-full min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto mt-6 w-full max-w-3xl px-4 pb-6 sm:px-6">
-          {recoveryError && (
-            <RecoveryBanner
+      {/* Empty: one centred block (bottom on phones). Only classes change, so the message box never remounts. */}
+      <div className={`flex min-h-0 flex-1 flex-col ${isEmpty ? 'overflow-y-auto' : ''}`}>
+        <div className={isEmpty ? 'flex flex-col max-sm:mt-auto sm:my-auto' : 'contents'}>
+          {/* relative: hidden absolute text would otherwise escape and make the whole page scroll. */}
+          <main
+            className={isEmpty ? 'relative w-full' : 'relative min-h-0 w-full flex-1 overflow-y-auto'}
+            onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
+          >
+            <div className={`mx-auto w-full max-w-2xl px-4 sm:px-6 ${isEmpty ? '' : 'pt-4 pb-6'}`}>
+              {recoveryError && (
+                <RecoveryBanner
+                  t={t}
+                  message={t[recoveryError]}
+                  onRetry={() => retrySavedSession(storageChoice)}
+                  onNewChat={startNewChat}
+                />
+              )}
+
+              {isEmpty && <WelcomeHeading t={t} />}
+
+              <MessageList
+                messages={messages}
+                isTyping={isTyping}
+                isBusy={isBusy}
+                steps={isTranscribing ? [t.translating] : steps}
+                retryDisabled={cooldown > 0 || actionsBlocked}
+                checklistDisabled={actionsBlocked || isSavingItem}
+                onRetry={retryMessage}
+                onToggleItem={toggleChecklistItem}
+                onCancel={cancelActiveRequest}
+                t={t}
+                locale={apiLanguageCode}
+              />
+            </div>
+          </main>
+
+          <div className="max-sm:order-2">
+            <Composer
               t={t}
-              message={t[recoveryError]}
-              onRetry={() => retrySavedSession(storageChoice)}
-              onNewChat={startNewChat}
+              value={inputValue}
+              placeholder={inputPlaceholder}
+              notice={notice}
+              cooldown={cooldown}
+              hasSession={Boolean(session)}
+              isBusy={isBusy}
+              isRecording={isRecording}
+              onChange={setInputValue}
+              onSend={() => handleSend(inputValue)}
+              onStartRecording={startRecording}
+              onStopRecording={stopRecording}
+              onDiscardRecording={discardRecording}
             />
-          )}
+          </div>
 
-          {messages.length === 0 && (
-            <Welcome t={t} disabled={cooldown > 0 || actionsBlocked} onSelect={handleSend} />
+          {isEmpty && (
+            <div className="mx-auto w-full max-w-2xl px-4 max-sm:order-1 sm:px-6 sm:pb-4">
+              <Examples t={t} disabled={cooldown > 0 || actionsBlocked} onSelect={handleSend} />
+            </div>
           )}
-
-          <MessageList
-            messages={messages}
-            isTyping={isTyping}
-            isBusy={isBusy}
-            statusText={isTranscribing ? t.translating : statusText}
-            retryDisabled={cooldown > 0 || actionsBlocked}
-            checklistDisabled={actionsBlocked || isSavingItem}
-            onRetry={retryMessage}
-            onToggleItem={toggleChecklistItem}
-            onCancel={cancelActiveRequest}
-            t={t}
-            locale={apiLanguageCode}
-          />
         </div>
-      </main>
-
-      <Composer
-        t={t}
-        value={inputValue}
-        placeholder={inputPlaceholder}
-        notice={notice}
-        cooldown={cooldown}
-        hasSession={Boolean(session)}
-        isBusy={isBusy}
-        isRecording={isRecording}
-        onChange={setInputValue}
-        onSend={() => handleSend(inputValue)}
-        onStartRecording={startRecording}
-        onStopRecording={stopRecording}
-        onDiscardRecording={discardRecording}
-      />
+      </div>
     </div>
   );
 }

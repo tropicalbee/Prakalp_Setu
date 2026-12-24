@@ -1,11 +1,94 @@
 @import "tailwindcss";
+@import "shadcn/tailwind.css";
+
+/* Light only. Deep green is the single accent; amber-brown is for warnings. */
+:root {
+  --background: #ffffff;
+  --foreground: #1c1c1a;
+  --muted: #f4f4f2;
+  --muted-foreground: #5c5c57;
+  --border: #e6e6e2;
+  --input: #d6d6d1;
+  --ring: #0f6e56;
+  --primary: #0f6e56;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f2;
+  --secondary-foreground: #1c1c1a;
+  --accent: #f4f4f2;
+  --accent-foreground: #1c1c1a;
+  --popover: #ffffff;
+  --popover-foreground: #1c1c1a;
+  --destructive: #b42318;
+  --warning: #8a5300;
+  --radius: 0.625rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-destructive: var(--destructive);
+  --color-warning: var(--warning);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  /* Named Noto faces come first so every Indic script has a matching fallback. */
+  --font-sans: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Bengali", "Noto Sans Tamil",
+    "Noto Sans Telugu", "Noto Sans Gujarati", "Noto Sans Malayalam", "Noto Sans Gurmukhi",
+    "Noto Sans Oriya", system-ui, sans-serif;
+  /* Indic vowel signs need more leading than the Latin defaults. */
+  --text-xs--line-height: 1.6;
+  --text-sm--line-height: 1.7;
+  --text-base--line-height: 1.7;
+  --text-xl--line-height: 1.5;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+    caret-color: var(--primary);
+    color-scheme: light;
+  }
+
+  a {
+    text-underline-offset: 0.2em;
+  }
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+}
 
 :focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
 
-textarea:focus-visible {
+/* The message box shows focus on its own border; popups show it on the focused item. */
+textarea:focus-visible,
+[role="menu"]:focus-visible,
+[role="alertdialog"]:focus-visible {
   outline: none;
 }
 
@@ -17,9 +100,10 @@ textarea:placeholder-shown {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-bounce,
-  .animate-pulse,
-  [class*="animate-["] {
-    animation: none;
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
   }
 }
