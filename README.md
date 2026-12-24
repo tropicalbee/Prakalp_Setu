@@ -23,7 +23,7 @@ flowchart LR
 
 1. The router classifies the message. The model also rewrites it as a standalone English query, because the dataset and embedding model are English. Fixed rules take over if the model fails.
 2. Hybrid search runs BM25 and vector search, merges the two rankings with Reciprocal Rank Fusion, and adds a match on scheme names that tolerates misspelled and romanised spellings.
-3. Eligibility runs in plain Python, scheme by scheme, on each scheme's full eligibility section. Anything it cannot read safely stays unknown.
+3. Eligibility runs in plain Python, scheme by scheme, on each scheme's full eligibility section. Anything it cannot read safely stays unknown. A "Before you apply" card quotes the record's exclusions, limits on combining schemes, deadlines and documents word for word.
 4. The model writes up to three short sentences from that evidence.
 5. A grounding check compares every figure, its unit and every web address in the draft with the evidence. If one is not there, or the model is unavailable, the citizen gets sentences quoted from the scheme record in place of a summary.
 
@@ -78,6 +78,19 @@ npm run test:browser                      # Playwright with the real backend, ne
 ```
 
 Both browser tests run offline. The second one starts the backend with a local stand-in for the model, `tests/fake_groq.py`, so it needs the search index but no API key.
+
+## Proved rules
+
+`lean/Eligibility.lean` models the last step of the eligibility check in [Lean 4](https://lean-lang.org/) and proves four things about it:
+
+- "Likely" is said only when a scheme has rules and all of them are met.
+- A rule that clearly fails always gives "unlikely".
+- "Unlikely" always rests on a known fact that fails a stated rule, so a missing answer never rules anyone out.
+- When a scheme states different limits for different groups, meeting any one of them is enough not to be ruled out by them.
+
+The proofs cover the Lean model, not the Python code itself. `tests/lean_agreement.py` therefore runs 20,000 random cases through both, and GitHub repeats this on every push with new cases. Neither shows that a scheme's English text was read correctly.
+
+You do not need Lean to run the app.
 
 ## Run in production
 

@@ -167,6 +167,9 @@ def normalize_text(value: str) -> str:
 _MARKDOWN_LINK_PATTERN = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MARKDOWN_EMPHASIS_PATTERN = re.compile(r"\*\*|__|(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)")
 _MARKDOWN_QUOTE_PATTERN = re.compile(r"^\s*>\s?", re.MULTILINE)
+SENTENCE_END = re.compile(
+    r"(?<=[.!?])(?<!\bRs\.)(?<!\bNo\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bSmt\.)(?<!\b[A-Z]\.)\s+(?=[A-Z(])"
+)
 
 
 def plain_scheme_text(value: str) -> str:

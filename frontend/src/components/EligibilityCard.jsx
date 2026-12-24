@@ -9,7 +9,7 @@ const levelStyles = {
   unlikely: 'bg-red-100 text-red-800',
 };
 
-export default function EligibilityCard({ assessment, t }) {
+export default function EligibilityCard({ assessment, t, hideExclusions }) {
   if (!assessment || !Array.isArray(assessment.criteria)) return null;
   const exclusions = assessment.criteria.filter((criterion) => criterion.operator === 'exclusion');
   const conditions = assessment.criteria.filter((criterion) => criterion.operator !== 'exclusion');
@@ -42,7 +42,7 @@ export default function EligibilityCard({ assessment, t }) {
           ))}
         </ul>
       )}
-      {exclusions.length > 0 && (
+      {!hideExclusions && exclusions.length > 0 && (
         <div className="mt-3">
           <p className="text-xs font-medium text-red-700">{t.cannotApplyIf}</p>
           <ul className="mt-1 list-disc space-y-1 pl-5 text-gray-800">

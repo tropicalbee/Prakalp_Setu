@@ -305,6 +305,7 @@ export default function App() {
             patchBot({
               eligibility: currentResult.eligibility,
               application: currentResult.application,
+              beforeYouApply: currentResult.beforeYouApply,
               redacted: currentResult.redacted,
             });
           } else if (eventName === 'error') {

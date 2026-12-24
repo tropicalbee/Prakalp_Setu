@@ -1,0 +1,9 @@
+name = "eligibility"
+defaultTargets = ["Eligibility", "check"]
+
+[[lean_lib]]
+name = "Eligibility"
+
+[[lean_exe]]
+name = "check"
+root = "Check"

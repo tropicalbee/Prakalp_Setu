@@ -754,6 +754,21 @@ class BoundedOrchestratorTests(unittest.TestCase):
                 self.assertEqual(result["intent"], "application_help")
 
 
+class BeforeYouApplyWiringTests(unittest.TestCase):
+    def test_the_card_is_built_for_single_scheme_answers_only(self) -> None:
+        service = SchemeSearchService(build_chunks((record_fixture(),)))
+        orchestrator = BoundedOrchestrator(FakeModel(), service)  # type: ignore[arg-type]
+        evidence = [item.to_dict() for item in service.scheme_evidence("scholarship-1", sections=("overview",))]
+        evidence = [{**evidence[0], "required_documents": ["Income certificate"]}]
+        for intent in ("scheme_explanation", "eligibility_navigation", "application_help"):
+            card = orchestrator.before_you_apply({"intent": intent, "evidence": evidence})
+            self.assertEqual(card["scheme_id"], "scholarship-1")
+            self.assertEqual(card["documents"], ["Income certificate"])
+        for intent in ("scheme_discovery", "greeting", "out_of_scope"):
+            self.assertIsNone(orchestrator.before_you_apply({"intent": intent, "evidence": evidence}))
+        self.assertIsNone(orchestrator.before_you_apply({"intent": "scheme_explanation", "evidence": []}))
+
+
 class SupportNeedReplyTests(unittest.TestCase):
     def test_a_topic_reply_answers_the_need_question_but_a_scheme_name_does_not(self) -> None:
         class NamingSearch(FakeSearchService):

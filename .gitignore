@@ -16,5 +16,8 @@ frontend/dist/
 # Scratch files
 .scratch/
 
+# Lean build files
+lean/.lake/
+
 # Local working documents
 docs/

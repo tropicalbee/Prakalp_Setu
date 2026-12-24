@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 
 from api_contracts import SupportedLocale
 from eligibility import _AMOUNT_UNITS, figures_in_text
-from scheme_ingestion import plain_scheme_text
+from scheme_ingestion import SENTENCE_END, plain_scheme_text
 
 
 # Small numbers count steps, instalments, and schemes unless a unit makes them a claim.
@@ -304,10 +304,7 @@ def quoted_sentences(supporting_text: str) -> str:
     sentences: list[str] = []
     for line_index, line in enumerate(lines):
         line = re.sub(r"^(?:[-*•]|\d{1,2}[.)])\s+", "", line)
-        parts = re.split(
-            r"(?<=[.!?])(?<!\bRs\.)(?<!\bNo\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bSmt\.)(?<!\b[A-Z]\.)\s+(?=[A-Z(])",
-            line,
-        )
+        parts = SENTENCE_END.split(line)
         for part_index, part in enumerate(parts):
             # A list line without a full stop is complete only if another item follows it.
             whole_line = (

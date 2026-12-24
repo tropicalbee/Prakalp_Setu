@@ -28,13 +28,13 @@ const session = (consent = 'session_only') => ({
   data_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
 });
 
-const answer = (text, { sources = [], eligibility, application } = {}) => ({
+const answer = (text, { sources = [], eligibility, application, beforeYouApply } = {}) => ({
   contentType: 'text/event-stream',
   body: [
     ['status', { message: 'Searching' }],
     ['token', { text }],
     ['sources', { items: sources }],
-    ['result', { eligibility, application }],
+    ['result', { eligibility, application, before_you_apply: beforeYouApply }],
     ['done', { persistence: 'saved' }],
   ].map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(''),
 });
@@ -294,6 +294,25 @@ const runChecks = async () => {
     await openDetails(page);
     const block = page.getByText(en.cannotApplyIf, { exact: true }).locator('..');
     await block.getByRole('listitem').filter({ hasText: 'Income tax payers cannot apply.' }).waitFor();
+  });
+
+  await check('the before-you-apply card replaces the exclusion list and fits 320px', async (page, mock) => {
+    const quote = 'Income tax payers cannot apply.';
+    const beforeYouApply = {
+      scheme_id: 's1', scheme_name: 'Test Scheme', myscheme_url: 'https://www.myscheme.gov.in/schemes/test',
+      cannot_apply: [{ quote, section: 'exclusions' }], cannot_combine: [], deadlines: [],
+      documents: ['Identity proof'], incomplete: [],
+    };
+    mock.routes['POST /chat'] = () => answer('You may be eligible.', { eligibility, beforeYouApply });
+    await page.setViewportSize({ width: 320, height: 800 });
+    await send(page);
+    await openDetails(page);
+    assert.equal(await page.getByText(en.cannotApplyIf, { exact: true }).count(), 0);
+    assert.equal(await page.getByText(quote, { exact: true }).isVisible(), false);
+    await page.locator('summary').filter({ hasText: en.beforeYouApply }).click();
+    await page.getByText(quote, { exact: true }).waitFor();
+    assert.equal(await page.getByText(en.notMentioned, { exact: true }).count(), 2);
+    assert.ok(await page.evaluate(() => document.querySelector('main').scrollWidth <= document.querySelector('main').clientWidth + 1));
   });
 
   await check('no horizontal overflow and a visible send button in four languages', async (page) => {
