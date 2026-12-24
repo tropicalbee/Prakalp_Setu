@@ -1,0 +1,12 @@
+Prakalp Setu
+Copyright 2026 tropicalbee
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+Scheme information in ultimate_schemes.json comes from myScheme
+(https://www.myscheme.gov.in/), a Government of India platform. The license
+above does not cover that text. This project is independent and is not
+affiliated with or endorsed by myScheme or the Government of India.
+
+The interface includes components from shadcn/ui
+(https://github.com/shadcn-ui/ui), used under the MIT License.

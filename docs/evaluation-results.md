@@ -220,9 +220,29 @@ Gemini answered 15 calls, Groq 14 and NVIDIA 8 before it timed out. In an earlie
 
 Raw result: [run 8](evaluation/end-to-end-run-8-real-chain.json).
 
+### Agent on complex questions, 2026-12-24
+
+These 30 questions compare schemes or ask several things at once: 12 in English, 9 in Hindi and 9 in Bengali. The models were real, tried in the order NVIDIA, Gemini, Groq.
+
+| Run | Answered by the agent | Right schemes | All amounts given | Wrong amounts | Only quoted the record | Median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [on](evaluation/agent-agent-on-20261224T121048Z.json) | 10/30 | 25/30 | 13/26 | 1 | 13 | 6.9 s |
+| [on-2](evaluation/agent-agent-on-2-20261224T123027Z.json) | 19/30 | 23/30 | 20/26 | 1 | 1 | 9.3 s |
+| [on-3](evaluation/agent-agent-on-3-20261224T125755Z.json) | 23/30 | 25/30 | 19/26 | 0 | 2 | 11.2 s |
+| [off](evaluation/agent-agent-off-20261224T123658Z.json) | 0/30 | 19/30 | 11/26 | 0 | 3 | 5.1 s |
+| [off-2](evaluation/agent-agent-off-2-20261224T132200Z.json) | 0/30 | 17/30 | 9/26 | 0 | 3 | 4.9 s |
+
+Compare on-3 with off-2. The first off run started right after an on run, when part of the free quota was already used. The agent names more of the right schemes and gives more of the amounts, and it takes about twice as long.
+
+Between the first and second runs, a failing provider rested for 30 seconds instead of 120. That helped raise the agent's share from 10 to 19. Before the third run, a new check stopped the agent from saying two schemes can be held together when the record does not say so. In on-3 the code rejected 17 drafts, 9 for language and 8 for this reason.
+
+Without the agent, 5 replies in off-2 said or implied "yes, you can have both" with no support in the record. In on-3 there was 1, and it came from the fixed path after the agent gave up. The fixed path still lacks this check.
+
+The amounts column counts "2 lakh" as 200,000. The summaries inside the result files do not, so their figure counts are lower. The agent was fixed against these same 30 questions, so expect lower scores on new ones. After on-3, the scheme cards, the status text and the reading of "I am a farmer in" a state changed. The 30 questions were not run again with the agent on.
+
 ## Automated checks on the final code
 
-On 2026-12-24 the backend had 337 tests passing and the frontend 24, with lint and build clean. The browser tests passed 15 of 15 interface checks and 5 of 5 recovery checks. The table below is from October.
+On 2026-12-24, with the agent and the new interface, the backend had 379 tests passing and the frontend 29, with lint and build clean. The browser tests passed 22 of 22 interface checks and 6 of 6 whole-app checks. The table below is from October.
 
 | Check | Before the audit | Now |
 | --- | --- | --- |
@@ -259,7 +279,6 @@ The final code has no clean run on the default `gpt-oss-120b` model, because tha
 
 These need real accounts or devices:
 
-- saving to and deleting from real Firestore, which ran only through session-only chats
 - real Sarvam speech to text
 - speech output on real devices
 - a physical phone, since mobile checks used emulation

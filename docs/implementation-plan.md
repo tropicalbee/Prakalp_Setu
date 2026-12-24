@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Status | Implemented locally; production configuration and official-source enrichment remain |
-| Last updated | 2026-10-31 |
+| Last updated | 2026-12-24 |
 | Scope | Reliability, security, retrieval, multilingual UX, and bounded agentic orchestration |
 
 ## 1. Purpose
@@ -31,7 +31,10 @@ The implementation must:
 - A free-form swarm of agents with shared unrestricted tools.
 - Replacing an existing data store or index destructively during migration.
 
-## 3. Current architecture and principal gaps
+## 3. Original architecture and principal gaps
+
+This section describes the prototype before the work began. The README shows the
+current flow.
 
 ```mermaid
 flowchart LR
